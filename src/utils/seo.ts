@@ -20,7 +20,7 @@ import type { Metadata } from 'next';
 // Constants
 // -----------------------------------------------------------------------------
 
-export const SITE_URL = (process.env.NEXT_PUBLIC_SITE_ORIGIN || 'https://vyraherbals.com').replace(/\/$/, '');
+export const SITE_URL = (process.env.NEXT_PUBLIC_SITE_ORIGIN || process.env.NEXT_PUBLIC_APP_URL || 'https://www.vyraherbals.com').replace(/\/$/, '');
 export const SITE_NAME = 'Vyra Herbals';
 // Primary brand descriptor — leads with intent-heavy keywords: "natural",
 // "herbal", "handmade", "chemical-free". "Ayurvedic" retained only in cultural

@@ -220,6 +220,23 @@ const nextConfig: NextConfig = {
       { source: '/product.html', destination: '/', permanent: true },
       // Legacy blog URLs
       { source: '/blog/:slug', destination: '/blogs/:slug', permanent: true },
+
+      // Legacy reviews -> testimonials
+      { source: '/reviews', destination: '/testimonials', permanent: true },
+
+      // Legacy category mapping
+      { source: '/category/tools', destination: '/category/neem-combs', permanent: true },
+
+      // Legacy product slugs to canonical products (transfers SEO juice & fixes GSC 404/Soft 404s)
+      { source: '/product/hair-oil-500ml', destination: '/product/VYRA-OIL-500', permanent: true },
+      { source: '/product/hair-oil-200ml', destination: '/product/VYRA-OIL-200', permanent: true },
+      { source: '/product/herbal-hair-oil', destination: '/product/VYRA-OIL-200', permanent: true },
+      { source: '/product/hair-oil-200ml-combo-2', destination: '/product/VYRA-OIL-200-COMBO', permanent: true },
+      { source: '/product/herbal-shampoo-200ml', destination: '/product/VYRA-SHAMPOO-200-COMBO', permanent: true },
+      { source: '/product/herbal-shampoo', destination: '/product/VYRA-SHAMPOO-500', permanent: true },
+      { source: '/product/neem-combs-combo', destination: '/product/NEEM-FULL-HALF', permanent: true },
+      { source: '/product/Standard-haircare-kit', destination: '/product/vyra-healthy-hair-kit', permanent: true },
+      { source: '/product/herbal-face-hair-removal-powder', destination: '/', permanent: true },
       // NOTE: Do NOT add case-normalising redirects for /concern/* here.
       // Next.js's path-to-regexp matcher on Vercel treats source paths
       // case-INsensitively, so `{ source: '/concern/Hair-Fall', destination:

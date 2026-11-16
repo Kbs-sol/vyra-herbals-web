@@ -36,9 +36,17 @@ export async function GET(request: NextRequest) {
         });
       }
 
-      const { data, error } = await supabase.from('blogs').select('*').eq('handle', slug).eq('status', 1).single();
-      if (error) {
-        return NextResponse.json({ success: false, error: error.message || 'Failed to fetch blog' }, { status: 404 });
+      const { data, error } = await supabase
+        .from('blogs')
+        .select('*')
+        .eq('handle', slug)
+        .eq('status', 1)
+        .order('created_at', { ascending: false })
+        .limit(1)
+        .maybeSingle();
+
+      if (error || !data) {
+        return NextResponse.json({ success: false, error: error?.message || 'Blog post not found' }, { status: 404 });
       }
 
       // if related_posts set, fetch those published blogs
