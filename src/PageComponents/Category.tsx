@@ -21,17 +21,33 @@ import SEOComponent from "../Components/Shared/SEOComponent";
 import LazyImage from "../Components/Common/LazyImage";
 import styled from "styled-components";
 
-const Category = () => {
+interface CategoryProps {
+  initialProducts?: Product[];
+}
+
+const Category: React.FC<CategoryProps> = ({ initialProducts = [] }) => {
   const params = useParams();
   const categoryName = String(params?.categoryName ?? '');
-  const [categoryData, setCategoryData] = useState<Product[]>([]);
-  const [filteredData, setFilteredData] = useState<Product[]>([]);
+  const [categoryData, setCategoryData] = useState<Product[]>(initialProducts);
+  const [filteredData, setFilteredData] = useState<Product[]>(initialProducts);
   const [sortBy, setSortBy] = useState('price-low-high');
-  const [priceRange, setPriceRange] = useState([0, 10000]);
-  const [minPrice, setMinPrice] = useState(0);
-  const [maxPrice, setMaxPrice] = useState(10000);
+
+  // Compute initial min/max if initialProducts are supplied
+  const initialPrices = initialProducts.map(p => Number(p.price) || 0);
+  const defaultMin = initialPrices.length > 0 ? Math.min(...initialPrices) : 0;
+  const defaultMax = initialPrices.length > 0 ? Math.max(...initialPrices) : 10000;
+
+  const [priceRange, setPriceRange] = useState<[number, number]>([defaultMin, defaultMax]);
+  const [minPrice, setMinPrice] = useState(defaultMin);
+  const [maxPrice, setMaxPrice] = useState(defaultMax);
 
   useEffect(() => {
+    // If we already have initialProducts passed from the server for this category,
+    // we only need to fetch client-side if initialProducts was empty.
+    if (initialProducts && initialProducts.length > 0) {
+      return;
+    }
+
     // Fetch category data from API
     fetch(`${API_PATH}/products/by-category`, {
       method: "POST",
@@ -49,10 +65,10 @@ const Category = () => {
         return response.json();
       })
       .then((data) => {
-        setCategoryData(data.products);
+        setCategoryData(data.products || []);
         // Set initial price range based on products
         if (data.products && data.products.length > 0) {
-          const prices = data.products.map(p => parseInt(p.price) || 0);
+          const prices = data.products.map((p: any) => parseInt(p.price) || 0);
           const min = Math.min(...prices);
           const max = Math.max(...prices);
           setMinPrice(min);
@@ -63,7 +79,7 @@ const Category = () => {
       .catch((error) => {
         console.error("Error fetching category data:", error);
       });
-  }, [categoryName]);
+  }, [categoryName, initialProducts]);
 
   // Apply filters and sorting
   useEffect(() => {

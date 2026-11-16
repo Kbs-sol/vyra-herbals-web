@@ -11,6 +11,7 @@ import {
 } from '@/utils/seo';
 import JsonLd from '@/Components/Shared/JsonLd';
 import Category from '@/Pages/Category';
+import type { Product } from '@/types';
 
 /**
  * Category listing — server component wrapper.
@@ -113,7 +114,7 @@ export default async function CategoryPage({ params }: { params: Promise<Params>
         <link rel="canonical" href={canonical} />
       </div>
 
-      <Category />
+      <Category initialProducts={result.products as unknown as Product[]} />
     </>
   );
 }
