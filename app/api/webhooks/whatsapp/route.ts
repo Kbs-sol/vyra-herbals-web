@@ -120,22 +120,17 @@ export async function POST(req: Request) {
   }
 
   // 3. Process Incoming Messages (Conversational Bot)
-  // Dynamic import to avoid circular dependencies and keep the webhook hot path fast
+  // Must be awaited in serverless environments (Vercel) — returning a response
+  // freezes the Lambda execution context immediately, aborting un-awaited promises.
   if (incomingMessages.length > 0) {
-    // Process asynchronously so we don't block the 200 OK response to Meta
-    import('@/services/communications/bot/botEngine')
-      .then(({ processIncomingMessages }) => {
-        processIncomingMessages(incomingMessages).catch((err) => {
-          logger.error('whatsapp_bot_processing_error', { error: err.message });
-        });
-      })
-      .catch((err) => {
-        logger.error('whatsapp_bot_import_error', { error: err.message });
-      });
+    try {
+      const { processIncomingMessages } = await import('@/services/communications/bot/botEngine');
+      await processIncomingMessages(incomingMessages);
+    } catch (err: any) {
+      logger.error('whatsapp_bot_processing_error', { error: err?.message });
+    }
   }
 
-  // Meta requires a fast 200 regardless of downstream processing outcome,
-  // or it will back off and eventually disable the webhook.
   return NextResponse.json({ 
     received_updates: updates.length,
     received_messages: incomingMessages.length 
