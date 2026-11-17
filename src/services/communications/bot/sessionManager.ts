@@ -33,16 +33,17 @@ export async function getSession(phoneNumber: string): Promise<WhatsAppSession> 
     .from('whatsapp_sessions')
     .select('*')
     .eq('phone_number', phoneNumber)
-    .single();
+    .maybeSingle();
 
   if (error || !data) {
-    // Create new session if none exists
     const newSession: WhatsAppSession = {
       phone_number: phoneNumber,
       state: 'IDLE',
       context: {}
     };
-    await db.from('whatsapp_sessions').insert([newSession]);
+    await db
+      .from('whatsapp_sessions')
+      .upsert([newSession], { onConflict: 'phone_number', ignoreDuplicates: true });
     return newSession;
   }
 
@@ -53,6 +54,8 @@ export async function updateSession(phoneNumber: string, updates: Partial<Omit<W
   const db = getSupabaseAdmin();
   await db
     .from('whatsapp_sessions')
-    .update(updates)
-    .eq('phone_number', phoneNumber);
+    .upsert(
+      [{ phone_number: phoneNumber, ...updates, updated_at: new Date().toISOString() }],
+      { onConflict: 'phone_number' }
+    );
 }

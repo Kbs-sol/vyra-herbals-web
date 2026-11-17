@@ -23,7 +23,7 @@ export async function emit(event: CommunicationEvent, source: EventSource = 'api
 
   try {
     eventLogId = await logEvent({
-      order_id: event.order_id,
+      order_id: event.order_id && event.order_id > 0 ? event.order_id : null,
       event_type: event.type,
       event_source: source,
       payload: enrichedEvent as Record<string, unknown>,

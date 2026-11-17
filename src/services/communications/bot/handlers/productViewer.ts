@@ -1,18 +1,19 @@
 import { whatsappClient } from '../../providers/whatsapp/client';
 import { updateSession, type WhatsAppSession } from '../sessionManager';
 import { getSupabaseAdmin } from '@/lib/supabaseAdmin';
+import { isInactiveStatus } from '@/utils/catalogue';
 
 export async function handleProductViewer(from: string, productId: number, session: WhatsAppSession) {
   const db = getSupabaseAdmin();
 
   const { data: product } = await db
     .from('products')
-    .select('id, title, price, regular_price, description, benefits, stock_quantity, quantity, status')
+    .select('*')
     .eq('id', productId)
-    .eq('status', 1)
     .maybeSingle();
 
-  if (!product) {
+  const isTestActive = product?.category !== '__test__' || Number(product?.status) === 1;
+  if (!product || isInactiveStatus(product.status) || !isTestActive) {
     await whatsappClient.sendRaw({
       messaging_product: 'whatsapp',
       to: from,
@@ -22,8 +23,9 @@ export async function handleProductViewer(from: string, productId: number, sessi
     return;
   }
 
-  const stock = product.stock_quantity ?? product.quantity ?? 0;
-  const isOos = stock < 1;
+  const hasStockLimit = product.stock_quantity !== null && product.stock_quantity !== undefined;
+  const stock = hasStockLimit ? Number(product.stock_quantity) : null;
+  const isOos = stock !== null && stock < 1;
   
   // Check if already in cart
   const { data: inCart } = await db
@@ -46,7 +48,7 @@ export async function handleProductViewer(from: string, productId: number, sessi
 
   const stockText = isOos
     ? '\n\n\u274c *Currently Out of Stock*'
-    : stock <= 5
+    : stock !== null && stock <= 5
       ? `\n\n\u26a0\ufe0f Only ${stock} left in stock!`
       : '';
 

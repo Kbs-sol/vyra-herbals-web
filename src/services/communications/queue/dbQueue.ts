@@ -34,7 +34,7 @@ export class DbMessageQueue implements MessageQueue {
     const { data, error } = await this.db
       .from(TABLE)
       .insert({
-        order_id: message.order_id,
+        order_id: message.order_id && message.order_id > 0 ? message.order_id : null,
         customer_phone: message.customer_phone,
         message_type: message.message_type,
         status: 'pending',

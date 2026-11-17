@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server';
 import { whatsappClient } from '@/services/communications/providers/whatsapp/client';
 import { verifyWebhookHandshake } from '@/services/communications/providers/whatsapp/webhookHandler';
 import { updateDeliveryStatusByMessageId } from '@/services/communications/logging/messageLogger';
+import { logInboundMessage } from '@/services/communications/logging/inboundLogger';
 import { logChatMessage, updateChatMessageStatus } from '@/services/communications/bot/chatLogger';
 import { logger } from '@/services/communications/logging/logger';
 
@@ -104,14 +105,17 @@ export async function POST(req: Request) {
           else if (m.type === 'document') body = `[document] ${m.document?.filename || ''}`.trim();
           else if (m.type === 'order') body = '[cart submitted]';
 
-          await logChatMessage({
-            phone_number: m.from,
-            direction: 'inbound',
-            sender_name: m.profileName || 'Customer',
-            message_type: m.type || 'text',
-            body,
-            raw_payload: m,
-          });
+          await Promise.allSettled([
+            logChatMessage({
+              phone_number: m.from,
+              direction: 'inbound',
+              sender_name: m.profileName || 'Customer',
+              message_type: m.type || 'text',
+              body,
+              raw_payload: m,
+            }),
+            logInboundMessage(m),
+          ]);
         } catch (err: any) {
           logger.error('inbound_log_failed', { error: err?.message, from: m?.from });
         }

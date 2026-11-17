@@ -74,46 +74,10 @@ function loadStatus(): Promise<SrStatus> {
   return statusPromise;
 }
 
-// ---- Ensure all checkout/payment iframes always carry payment permissions before navigation ----
-let iframeAllowPatched = false;
-function installIframePaymentPermissionPatch() {
-  if (typeof window === 'undefined' || iframeAllowPatched) return;
-  iframeAllowPatched = true;
-  try {
-    const desc = Object.getOwnPropertyDescriptor(HTMLIFrameElement.prototype, 'allow');
-    if (desc && desc.set && desc.get) {
-      Object.defineProperty(HTMLIFrameElement.prototype, 'allow', {
-        configurable: true,
-        enumerable: true,
-        get() {
-          return desc.get!.call(this);
-        },
-        set(val: string) {
-          const str = String(val || '');
-          const next = str.includes('payment')
-            ? str
-            : `${str}; payment *; payment`.trim().replace(/^;\s*/, '');
-          desc.set!.call(this, next);
-        },
-      });
-    }
-    const origSetAttr = HTMLIFrameElement.prototype.setAttribute;
-    HTMLIFrameElement.prototype.setAttribute = function (name: string, value: string) {
-      if (typeof name === 'string' && name.toLowerCase() === 'allow' && !String(value).includes('payment')) {
-        value = `${value}; payment *; payment`.trim().replace(/^;\s*/, '');
-      }
-      return origSetAttr.call(this, name, value);
-    };
-  } catch {
-    /* ignore if browser restricts prototype patching */
-  }
-}
-
 // ---- Shiprocket script loader (url comes from the server: staging vs production) ----
 let scriptLoader: Promise<void> | null = null;
 function loadShiprocket(scriptUrl: string, styleUrl?: string): Promise<void> {
   if (typeof window === 'undefined') return Promise.reject(new Error('no window'));
-  installIframePaymentPermissionPatch();
   if (window.HeadlessCheckout) return Promise.resolve();
   if (scriptLoader) return scriptLoader;
   scriptLoader = new Promise<void>((resolve, reject) => {
@@ -286,59 +250,55 @@ const CheckoutEntry: React.FC<Props> = ({ cartItems, product, quantity = 1 }) =>
         _origPush(state, title, url);
       };
 
-      // Pre-create #headless-container and #headless-iframe with `allow="payment *; payment; ..."`
-      // BEFORE custom.js navigates the iframe. Chrome Android snapshots the iframe's Permissions-Policy
-      // at navigation start, so setting `allow` asynchronously via MutationObserver is too late.
-      if (!document.getElementById('headless-container')) {
-        const container = document.createElement('div');
-        container.id = 'headless-container';
-        container.style.display = 'none';
-        const iframe = document.createElement('iframe');
-        iframe.id = 'headless-iframe';
-        iframe.name = 'headless-iframe';
-        iframe.title = 'headless-iframe';
-        iframe.setAttribute(
-          'allow',
-          'payment *; payment; geolocation; clipboard-read; clipboard-write; web-share; accelerometer; gyroscope',
-        );
-        container.appendChild(iframe);
-        document.body.appendChild(container);
-      } else {
-        const existingIframe = document.getElementById('headless-iframe') as HTMLIFrameElement | null;
-        if (existingIframe) {
-          existingIframe.setAttribute(
-            'allow',
-            'payment *; payment; geolocation; clipboard-read; clipboard-write; web-share; accelerometer; gyroscope',
-          );
+      // Grant `payment *` to Shiprocket's #headless-iframe synchronously right BEFORE
+      // custom.js connects #headless-container to the live DOM via .prepend(o) / .append(o).
+      // Chrome Android snapshots the iframe's Permissions-Policy at connection/navigation time,
+      // while pre-creating #headless-container manually would cause custom.js to skip creating .headless-modal.
+      const grantPaymentAllow = (nodes: unknown[]) => {
+        for (const node of nodes) {
+          if (!(node instanceof Element)) continue;
+          const iframes = node.tagName === 'IFRAME'
+            ? [node]
+            : Array.from(node.querySelectorAll('iframe'));
+          for (const iframe of iframes) {
+            const cur = iframe.getAttribute('allow') || '';
+            if (!cur.includes('payment')) {
+              iframe.setAttribute(
+                'allow',
+                `${cur}; payment *`.trim().replace(/^;\s*/, ''),
+              );
+            }
+          }
         }
-      }
+      };
 
-      // Also keep a MutationObserver as a belt-and-suspenders guard for any secondary payment iframes.
+      const _origPrepend = Element.prototype.prepend;
+      const _origAppend = Element.prototype.append;
+      const restoreInsert = () => {
+        if (Element.prototype.prepend !== _origPrepend) Element.prototype.prepend = _origPrepend;
+        if (Element.prototype.append !== _origAppend) Element.prototype.append = _origAppend;
+      };
+      const insertRestoreTimer = setTimeout(restoreInsert, 15000);
+      Element.prototype.prepend = function (...nodes: (Node | string)[]) {
+        try { grantPaymentAllow(nodes); } catch { /* ignore */ }
+        return _origPrepend.apply(this, nodes);
+      };
+      Element.prototype.append = function (...nodes: (Node | string)[]) {
+        try { grantPaymentAllow(nodes); } catch { /* ignore */ }
+        return _origAppend.apply(this, nodes);
+      };
+
+      // Secondary guard for any later payment subframes created after initial modal mount.
       const observer = new MutationObserver(() => {
         document.querySelectorAll('iframe').forEach((iframe) => {
           const cur = iframe.getAttribute('allow') || '';
           if (!cur.includes('payment')) {
-            iframe.setAttribute('allow', `${cur}; payment *; payment`.trim().replace(/^;\s*/, ''));
+            iframe.setAttribute('allow', `${cur}; payment *`.trim().replace(/^;\s*/, ''));
           }
         });
       });
       observer.observe(document.body, { childList: true, subtree: true });
       setTimeout(() => observer.disconnect(), 60000);
-
-      // Android UPI app-switch guard:
-      // On Android, launching a UPI app (GPay / PhonePe / Paytm / CRED) and returning to Chrome
-      // triggers `popstate`. Shiprocket's custom.js listens for `popstate` in the bubble phase and
-      // calls `fe()` -> `ve()`, which deletes `#headless-container` and `#fastrr-main-container`!
-      // Intercepting `popstate` in the capture phase prevents custom.js from killing the active checkout.
-      const onPopState = (ev: PopStateEvent) => {
-        if (
-          document.getElementById('fastrr-main-container') ||
-          document.getElementById('headless-container')
-        ) {
-          ev.stopImmediatePropagation();
-        }
-      };
-      window.addEventListener('popstate', onPopState, true);
 
       // Failure guard. When Shiprocket's servers cannot load the session, the iframe posts
       // {trigger:'headless-redirect', actions:[{action:'redirectTo', data:{url: <fallbackUrl>?attributes[fastrr_redirect]=1..}}]}
@@ -367,21 +327,26 @@ const CheckoutEntry: React.FC<Props> = ({ cartItems, product, quantity = 1 }) =>
           document.getElementById(id)?.remove(),
         );
         document.body.style.overflow = 'auto';
+        document.body.style.height = '';
         document.querySelectorAll('.sr-headless-checkout').forEach((e) => e.removeAttribute('disabled'));
       };
       const onDone = () => {
         clearTimeout(pushRestoreTimer);
+        clearTimeout(insertRestoreTimer);
         if (guardTimer) clearTimeout(guardTimer);
         window.removeEventListener('message', onFailureMessage, true);
-        window.removeEventListener('popstate', onPopState, true);
         restorePush();
+        restoreInsert();
         setBusy(false);
       };
+      // Clear any orphaned Shiprocket container from an interrupted attempt so CHECKOUT_ALREADY_INIT never drops clicks.
+      if (document.getElementById('fastrr-main-container') || document.getElementById('headless-container')) {
+        closeFastrrDrawer();
+      }
       // capture phase on window runs before custom.js's bubble-phase listener
       window.addEventListener('message', onFailureMessage, true);
       guardTimer = setTimeout(() => {
         window.removeEventListener('message', onFailureMessage, true);
-        window.removeEventListener('popstate', onPopState, true);
       }, 10 * 60 * 1000);
 
       // Prefer the officially documented Custom Website handler when available;
