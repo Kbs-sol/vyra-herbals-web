@@ -33,7 +33,7 @@ const contentSecurityPolicy = [
   "font-src 'self' data: https://cdn.jsdelivr.net https://fonts.gstatic.com",
   "connect-src 'self' https://*.supabase.co https://*.supabase.in https://www.googletagmanager.com https://www.google-analytics.com https://*.analytics.google.com https://*.google-analytics.com https://stats.g.doubleclick.net https://connect.facebook.net https://www.facebook.com https://*.clarity.ms https://c.bing.com https://www.googleadservices.com https://googleads.g.doubleclick.net https://analytics.tiktok.com https://px.ads.linkedin.com https://ctp.pinterest.com https://cpaas.messagecentral.com https://api.postalpincode.in https://www.icarry.in https://pay.easebuzz.in https://testpay.easebuzz.in https://*.on.aws https://*.a.run.app https://checkout-api.shiprocket.com https://fastrr-boost-ui.pickrr.com https://events.pickrr.com https://uptime2.fastrr.com https://*.razorpay.com https://*.cashfree.com https://*.billdesk.com https://*.otpless.com https://customcheckoutfastrr.netlify.app",
   // Payment gateway and embedded marketing video.
-  "frame-src 'self' https://pay.easebuzz.in https://testpay.easebuzz.in https://fastrr-boost-ui.pickrr.com https://checkout-ui.shiprocket.com https://api.razorpay.com https://checkout.razorpay.com https://*.cashfree.com https://*.billdesk.com https://*.otpless.com https://www.youtube.com https://www.youtube-nocookie.com https://www.facebook.com https://customcheckoutfastrr.netlify.app",
+  "frame-src 'self' https://pay.easebuzz.in https://testpay.easebuzz.in https://fastrr-boost-ui.pickrr.com https://checkout-ui.shiprocket.com https://*.shiprocket.com https://*.pickrr.com https://api.razorpay.com https://checkout.razorpay.com https://*.razorpay.com https://*.cashfree.com https://*.billdesk.com https://*.otpless.com https://www.youtube.com https://www.youtube-nocookie.com https://www.facebook.com https://customcheckoutfastrr.netlify.app",
   "worker-src 'self' blob:",
   "manifest-src 'self'",
   "upgrade-insecure-requests",
@@ -177,10 +177,11 @@ const nextConfig: NextConfig = {
           { key: 'Referrer-Policy', value: 'strict-origin-when-cross-origin' },
           // Deny hardware/permission APIs the storefront never uses, so an
           // injected script cannot quietly reach for them.
+          // Note: payment is intentionally omitted so Android Web Payments/UPI Intent works in Shiprocket/payment gateways.
           {
             key: 'Permissions-Policy',
             value:
-              'camera=(), microphone=(), geolocation=(), payment=(), usb=(), magnetometer=(), gyroscope=(), accelerometer=(), interest-cohort=()',
+              'camera=(), microphone=(), geolocation=(), usb=(), magnetometer=(), gyroscope=(), accelerometer=(), interest-cohort=()',
           },
           // Force HTTPS for a year. Safe here because the site is HTTPS-only
           // behind Vercel; do not enable on a host that still serves plain HTTP.
