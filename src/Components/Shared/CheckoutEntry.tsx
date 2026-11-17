@@ -250,6 +250,20 @@ const CheckoutEntry: React.FC<Props> = ({ cartItems, product, quantity = 1 }) =>
         _origPush(state, title, url);
       };
 
+      // failure guard. Ensure Shiprocket's injected iframe has payment capabilities allowed
+      // so Chrome Android does not block UPI intent handoffs and Web Payments.
+      const observer = new MutationObserver(() => {
+        const iframe = document.getElementById('headless-iframe') as HTMLIFrameElement | null;
+        if (iframe) {
+          const cur = iframe.getAttribute('allow') || '';
+          if (!cur.includes('payment')) {
+            iframe.setAttribute('allow', `${cur}; payment *; payment`.trim().replace(/^;\s*/, ''));
+          }
+        }
+      });
+      observer.observe(document.body, { childList: true, subtree: true });
+      setTimeout(() => observer.disconnect(), 60000);
+
       // Failure guard. When Shiprocket's servers cannot load the session, the iframe posts
       // {trigger:'headless-redirect', actions:[{action:'redirectTo', data:{url: <fallbackUrl>?attributes[fastrr_redirect]=1..}}]}
       // and custom.js answers with window.location.href = url: a full page reload that drops the buyer on the
