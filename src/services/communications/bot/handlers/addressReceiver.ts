@@ -72,12 +72,7 @@ export async function handleConfirmAddress(from: string, session: WhatsAppSessio
 
   // Generate Easebuzz payment link
   const txnid = `WA-ORD-${draftOrderId}`;
-  const baseUrl = (
-    process.env.NEXT_PUBLIC_APP_URL ||
-    process.env.NEXT_PUBLIC_SITE_ORIGIN ||
-    'https://vyraherbals.com'
-  ).replace(/\/$/, '');
-  const paymentLink = `${baseUrl}/checkout/pay?order_id=${draftOrderId}&source=whatsapp`;
+  const paymentLink = `${process.env.NEXT_PUBLIC_APP_URL}/checkout/pay?order_id=${draftOrderId}&source=whatsapp`;
 
   await updateSession(from, {
     state: 'AWAITING_PAYMENT',

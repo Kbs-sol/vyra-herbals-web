@@ -17,25 +17,13 @@ export async function handleMainMenu(from: string, session: WhatsAppSession) {
   const { data: categories } = await db
     .from('categories')
     .select('name, slug')
-    .order('name', { ascending: true })
-    .limit(10);
+    .eq('status', 1)
+    .limit(8);
 
-  const fixedOptions = [
-    { id: 'VIEW_CATALOG', title: '🔍 Browse All Products' },
-    ...(cartCount > 0 ? [{ id: 'VIEW_CART', title: `🛒 View My Cart (${cartCount})` }] : []),
-    { id: 'TRACK_ORDER', title: '📦 Track My Order' },
-    { id: 'CUSTOMER_SUPPORT', title: '💬 Talk to Our Team' },
-  ];
-
-  // Meta interactive list messages enforce a maximum of 10 rows across ALL sections combined.
-  const maxCategoryRows = Math.max(0, 10 - fixedOptions.length);
-  const categoryRows = (categories || [])
-    .filter((cat: any) => Boolean(cat?.name))
-    .slice(0, maxCategoryRows)
-    .map((cat: any) => ({
-      id: `CAT_${cat.slug || cat.name.replace(/\s+/g, '_').toLowerCase()}`.substring(0, 200),
-      title: String(cat.name).trim().substring(0, 24),
-    }));
+  const categoryRows = (categories || []).map((cat: any) => ({
+    id: `CAT_${cat.slug || cat.name.replace(/\s+/g, '_').toLowerCase()}`,
+    title: cat.name.substring(0, 24), // WhatsApp list item title max 24 chars
+  }));
 
   // Build interactive list with categories + fixed options
   const sections: any[] = [];
@@ -46,6 +34,13 @@ export async function handleMainMenu(from: string, session: WhatsAppSession) {
       rows: categoryRows
     });
   }
+
+  const fixedOptions = [
+    { id: 'VIEW_CATALOG', title: '🔍 Browse All Products' },
+    ...(cartCount > 0 ? [{ id: 'VIEW_CART', title: `🛒 View My Cart (${cartCount})` }] : []),
+    { id: 'TRACK_ORDER', title: '📦 Track My Order' },
+    { id: 'CUSTOMER_SUPPORT', title: '💬 Talk to Our Team' },
+  ];
 
   sections.push({
     title: '🔗 Quick Actions',
@@ -60,7 +55,7 @@ export async function handleMainMenu(from: string, session: WhatsAppSession) {
       type: 'list',
       header: { type: 'text', text: '🌿 Vyra Herbals' },
       body: { text: `Welcome! What are you looking for today?${cartText}` },
-      footer: { text: 'Natural • Herbal • Trusted' },
+      footer: { text: 'Natural • Ayurvedic • Trusted' },
       action: {
         button: 'Explore ↓',
         sections

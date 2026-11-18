@@ -15,11 +15,11 @@ import { logger } from '../../logging/logger';
  * POST signature verification.
  */
 export function verifyMetaSignature(rawBody: string, signatureHeader: string | null): boolean {
-  const appSecret = (process.env.WHATSAPP_APP_SECRET ?? '').trim().replace(/^["']|["']$/g, '');
+  const appSecret = process.env.WHATSAPP_APP_SECRET;
 
   if (!appSecret) {
-    logger.warn('whatsapp_webhook_missing_app_secret_bypassing', {});
-    return true;
+    logger.error('whatsapp_webhook_missing_app_secret', {});
+    return false;
   }
 
   if (!signatureHeader || !signatureHeader.startsWith('sha256=')) {
@@ -31,7 +31,7 @@ export function verifyMetaSignature(rawBody: string, signatureHeader: string | n
     .update(rawBody, 'utf8')
     .digest('hex');
 
-  const provided = signatureHeader.slice('sha256='.length).trim();
+  const provided = signatureHeader.slice('sha256='.length);
 
   // Constant-time comparison to avoid timing attacks. Buffers must be equal
   // length or timingSafeEqual throws, so guard that first.
@@ -51,10 +51,9 @@ export function verifyWebhookHandshake(params: {
   token: string | null;
   challenge: string | null;
 }): string | null {
-  const expectedToken = (
-    process.env.WHATSAPP_WEBHOOK_VERIFY_TOKEN || process.env.WHATSAPP_VERIFY_TOKEN || ''
-  ).trim().replace(/^["']|["']$/g, '');
-  if (params.mode === 'subscribe' && params.token?.trim() === expectedToken && params.challenge) {
+  const expectedToken =
+    process.env.WHATSAPP_WEBHOOK_VERIFY_TOKEN || process.env.WHATSAPP_VERIFY_TOKEN;
+  if (params.mode === 'subscribe' && params.token === expectedToken && params.challenge) {
     return params.challenge;
   }
   return null;

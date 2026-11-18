@@ -1,6 +1,5 @@
 import { NextResponse } from 'next/server';
 import { getSupabaseAdmin } from '@/lib/supabaseAdmin';
-import { isInactiveStatus } from '@/utils/catalogue';
 
 export const runtime = 'nodejs';
 
@@ -17,7 +16,7 @@ export async function POST(req: Request) {
 
   const { data: products } = await db
     .from('products')
-    .select('id, price, stock_quantity, status')
+    .select('id, price, stock_quantity, quantity, status')
     .in('id', productIds);
 
   const productMap = new Map((products || []).map((p: any) => [p.id, p]));
@@ -25,9 +24,9 @@ export async function POST(req: Request) {
   const results = items.map(item => {
     const product = productMap.get(item.product_id);
     if (!product) return { product_id: item.product_id, status: 'not_found' };
-    if (isInactiveStatus(product.status)) return { product_id: item.product_id, status: 'unavailable' };
+    if (product.status === 0) return { product_id: item.product_id, status: 'unavailable' };
     const hasStockLimit = product.stock_quantity !== null && product.stock_quantity !== undefined;
-    const stock = hasStockLimit ? Number(product.stock_quantity) : null;
+    const stock = hasStockLimit ? (product.stock_quantity ?? product.quantity) : null;
     if (hasStockLimit && stock !== null && stock < 1) {
       return { product_id: item.product_id, status: 'out_of_stock', available: 0 };
     }

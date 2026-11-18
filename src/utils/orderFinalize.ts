@@ -128,61 +128,37 @@ export const finalizeOrderFromSession = async (
     }
 
     const now = new Date();
-    let createdOrder: any = null;
-    let insertError: any = null;
+    const generatedId = now.getTime();
+    const generatedOrderId = `ORD-${generatedId}`;
 
-    if (orderData.existingOrderId) {
-      const { data: updated, error: updateErr } = await supabase
-        .from('orders')
-        .update({
-          total_amount: orderData.totalAmount || opts.paymentAmount || 0,
-          transaction_price: orderData.transactionPrice || opts.paymentAmount || 0,
-          payment_method: orderData.paymentMethod || opts.paymentMethod || 'online',
-          status: 'placed',
-          txn_id: txnIdStr,
-          order_date: now.toISOString(),
-          delivery_status: 'Pending Sync',
-        })
-        .eq('id', Number(orderData.existingOrderId))
-        .select()
-        .single();
-      createdOrder = updated;
-      insertError = updateErr;
-    } else {
-      const generatedId = now.getTime();
-      const generatedOrderId = `ORD-${generatedId}`;
+    const orderPayload = {
+      id: generatedId,
+      order_id: generatedOrderId,
+      items: orderData.orderItems,
+      total_amount: orderData.totalAmount || opts.paymentAmount || 0,
+      transaction_price: orderData.transactionPrice || 0,
+      shipping_data: orderData.shippingData,
+      payment_method: orderData.paymentMethod || opts.paymentMethod || 'online',
+      status: 'placed',
+      txn_id: txnIdStr,
+      user_id: orderData.userId,
+      created_at: now.toISOString(),
+      order_date: now.toISOString(),
+      welcome_coupon_applied: welcomeCouponApplied,
+      welcome_coupon_discount: welcomeCouponDiscount,
+      coupon_code: appliedCouponCode,
+      coupon_discount: appliedCouponDiscount,
+      delivery_status: 'Pending Sync',
+    };
 
-      const orderPayload = {
-        id: generatedId,
-        order_id: generatedOrderId,
-        items: orderData.orderItems,
-        total_amount: orderData.totalAmount || opts.paymentAmount || 0,
-        transaction_price: orderData.transactionPrice || 0,
-        shipping_data: orderData.shippingData,
-        payment_method: orderData.paymentMethod || opts.paymentMethod || 'online',
-        status: 'placed',
-        txn_id: txnIdStr,
-        user_id: orderData.userId,
-        created_at: now.toISOString(),
-        order_date: now.toISOString(),
-        welcome_coupon_applied: welcomeCouponApplied,
-        welcome_coupon_discount: welcomeCouponDiscount,
-        coupon_code: appliedCouponCode,
-        coupon_discount: appliedCouponDiscount,
-        delivery_status: 'Pending Sync',
-      };
-
-      const res = await supabase
-        .from('orders')
-        .insert([orderPayload])
-        .select()
-        .single();
-      createdOrder = res.data;
-      insertError = res.error;
-    }
+    const { data: createdOrder, error: insertError } = await supabase
+      .from('orders')
+      .insert([orderPayload])
+      .select()
+      .single();
 
     if (insertError) {
-      console.error('[finalizeOrderFromSession] order insert/update failed:', insertError);
+      console.error('[finalizeOrderFromSession] order insert failed:', insertError);
       return { ok: false, reason: `order_creation_failed: ${insertError.message}` };
     }
 
@@ -203,16 +179,6 @@ export const finalizeOrderFromSession = async (
   const userIdForCart = orderData?.userId || inserted?.user_id;
   if (userIdForCart) {
     await supabase.from('cart').delete().eq('user_id', userIdForCart);
-  }
-  if (orderData?.existingOrderId && orderData?.shippingData?.phone) {
-    try {
-      const waPhone = String(orderData.shippingData.phone);
-      await supabase.from('whatsapp_cart_items').delete().eq('phone', waPhone);
-      await supabase
-        .from('whatsapp_sessions')
-        .update({ state: 'ORDER_CONFIRMED', updated_at: new Date().toISOString() })
-        .eq('phone_number', waPhone);
-    } catch { /* best effort */ }
   }
 
   // iCarry sync. Skipped if shipment_id already present so a retry of finalize

@@ -1,7 +1,6 @@
 import { whatsappClient } from '../../providers/whatsapp/client';
 import { updateSession, type WhatsAppSession } from '../sessionManager';
 import { getSupabaseAdmin } from '@/lib/supabaseAdmin';
-import { isInactiveStatus } from '@/utils/catalogue';
 
 const MAX_QTY = 10;
 
@@ -12,7 +11,7 @@ async function sendText(to: string, text: string) {
 async function getCartItems(db: any, phone: string) {
   const { data } = await db
     .from('whatsapp_cart_items')
-    .select('id, product_id, quantity, price_at_add, products(id, title, price, stock_quantity, status)')
+    .select('id, product_id, quantity, price_at_add, products(id, title, price, stock_quantity, quantity, status)')
     .eq('phone', phone);
   return data || [];
 }
@@ -50,9 +49,8 @@ export async function handleCart(from: string, session: WhatsAppSession) {
     if (!product) continue;
     const lineTotal = product.price * item.quantity;
     total += lineTotal;
-    const hasStockLimit = product.stock_quantity !== null && product.stock_quantity !== undefined;
-    const stock = hasStockLimit ? Number(product.stock_quantity) : null;
-    const oosWarning = stock !== null && stock < item.quantity ? ' ⚠️ Low stock' : '';
+    const stock = product.stock_quantity ?? product.quantity ?? 0;
+    const oosWarning = stock < item.quantity ? ' ⚠️ Low stock' : '';
     const priceChange = product.price !== item.price_at_add ? ` (price updated)` : '';
     cartText += `*${product.title}*${priceChange}\n${item.quantity} × \u20b9${product.price} = \u20b9${lineTotal}${oosWarning}\n\n`;
   }
@@ -85,21 +83,21 @@ export async function handleAddToCart(from: string, session: WhatsAppSession) {
 
   const db = getSupabaseAdmin();
 
+  // Verify stock
   const { data: product } = await db
     .from('products')
-    .select('id, title, price, stock_quantity, status, category')
+    .select('id, title, price, stock_quantity, quantity, status')
     .eq('id', productId)
+    .eq('status', 1)
     .maybeSingle();
 
-  const isTestActive = product?.category !== '__test__' || Number(product?.status) === 1;
-  if (!product || isInactiveStatus(product.status) || !isTestActive) {
+  if (!product) {
     await sendText(from, 'This product is no longer available.');
     return;
   }
 
-  const hasStockLimit = product.stock_quantity !== null && product.stock_quantity !== undefined;
-  const stock = hasStockLimit ? Number(product.stock_quantity) : null;
-  if (stock !== null && stock < 1) {
+  const stock = product.stock_quantity ?? product.quantity ?? 0;
+  if (stock < 1) {
     await sendText(from, `Sorry, *${product.title}* is currently out of stock. Type *Menu* to browse other products.`);
     return;
   }
@@ -114,7 +112,7 @@ export async function handleAddToCart(from: string, session: WhatsAppSession) {
 
   if (existing) {
     const newQty = Math.min(MAX_QTY, existing.quantity + 1);
-    if (stock !== null && newQty > stock) {
+    if (newQty > stock) {
       await sendText(from, `You already have the maximum available quantity of *${product.title}* in your cart.`);
       return;
     }
@@ -159,7 +157,7 @@ export async function handleEditCart(from: string, session: WhatsAppSession) {
     return;
   }
 
-  const actionRows: any[] = [];
+  const rows: any[] = [];
   let total = 0;
 
   for (const item of items) {
@@ -169,36 +167,33 @@ export async function handleEditCart(from: string, session: WhatsAppSession) {
     total += lineTotal;
     const shortTitle = product.title.length > 14 ? product.title.substring(0, 14) + '..' : product.title;
 
-    actionRows.push({
+    rows.push({
       id: `QTY_INC_${item.product_id}`,
       title: `➕ Add 1: ${shortTitle}`.substring(0, 24),
-      description: `Qty now: ${item.quantity} (+\u20b9${product.price})`.substring(0, 72),
+      description: `Qty now: ${item.quantity} (+\u20b9${product.price})`,
     });
 
     if (item.quantity > 1) {
-      actionRows.push({
+      rows.push({
         id: `QTY_DEC_${item.product_id}`,
         title: `➖ Less 1: ${shortTitle}`.substring(0, 24),
-        description: `Qty now: ${item.quantity} (-\u20b9${product.price})`.substring(0, 72),
+        description: `Qty now: ${item.quantity} (-\u20b9${product.price})`,
       });
     }
 
-    actionRows.push({
+    rows.push({
       id: `REMOVE_${item.product_id}`,
       title: `🗑️ Remove: ${shortTitle}`.substring(0, 24),
-      description: `Remove ${item.quantity} item(s) from cart`.substring(0, 72),
+      description: `Remove ${item.quantity} item(s) from cart`,
     });
   }
 
-  // Always reserve the 10th slot for Checkout so it is never truncated out.
-  const rows = [
-    ...actionRows.slice(0, 9),
-    {
-      id: 'CHECKOUT',
-      title: '✔️ Proceed to Checkout',
-      description: `Pay \u20b9${total} & enter delivery address`,
-    },
-  ];
+  // Quick action row
+  rows.push({
+    id: 'CHECKOUT',
+    title: '✔️ Proceed to Checkout',
+    description: `Pay \u20b9${total} & enter delivery address`,
+  });
 
   await whatsappClient.sendRaw({
     messaging_product: 'whatsapp',
@@ -214,7 +209,7 @@ export async function handleEditCart(from: string, session: WhatsAppSession) {
         sections: [
           {
             title: 'Cart Items & Actions',
-            rows,
+            rows: rows.slice(0, 10), // WhatsApp max 10 rows
           },
         ],
       },
@@ -226,7 +221,7 @@ export async function handleCartQuantity(from: string, productId: number, action
   const db = getSupabaseAdmin();
   const { data: item } = await db
     .from('whatsapp_cart_items')
-    .select('id, quantity, products(price, stock_quantity)')
+    .select('id, quantity, products(price, stock_quantity, quantity)')
     .eq('phone', from)
     .eq('product_id', productId)
     .maybeSingle();
@@ -242,12 +237,6 @@ export async function handleCartQuantity(from: string, productId: number, action
     await db.from('whatsapp_cart_items').delete().eq('id', item.id);
   } else {
     newQty = Math.min(MAX_QTY, newQty);
-    const prod = (item as any).products;
-    const hasStockLimit = prod?.stock_quantity !== null && prod?.stock_quantity !== undefined;
-    if (hasStockLimit && newQty > Number(prod.stock_quantity)) {
-      await sendText(from, `Only ${prod.stock_quantity} unit(s) available in stock.`);
-      return;
-    }
     await db.from('whatsapp_cart_items').update({ quantity: newQty }).eq('id', item.id);
   }
 

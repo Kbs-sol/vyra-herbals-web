@@ -1,7 +1,6 @@
 import { NextResponse } from 'next/server';
 import { cookies } from 'next/headers';
 import { getSupabaseAdmin } from '@/lib/supabaseAdmin';
-import { isInactiveStatus } from '@/utils/catalogue';
 
 export const runtime = 'nodejs';
 const COOKIE_NAME = 'anon_device_id';
@@ -44,16 +43,16 @@ export async function GET() {
   const productIds = cart.items.map((i: any) => i.product_id);
   const { data: products } = await db
     .from('products')
-    .select('id, title, price, image_url, handle, stock_quantity, status')
+    .select('id, title, price, image_url, handle, stock_quantity, quantity, status')
     .in('id', productIds);
 
   const productMap = new Map((products || []).map((p: any) => [p.id, p]));
 
   const enriched = cart.items.map((item: any) => {
     const product = productMap.get(item.product_id);
-    if (!product || isInactiveStatus(product.status)) return null; // Product deleted or inactive
+    if (!product) return null; // Product deleted
     const hasStockLimit = product.stock_quantity !== null && product.stock_quantity !== undefined;
-    const currentStock = hasStockLimit ? Number(product.stock_quantity) : null;
+    const currentStock = hasStockLimit ? (product.stock_quantity ?? product.quantity ?? 0) : null;
     const isOutOfStock = hasStockLimit && currentStock !== null && currentStock < 1;
     return {
       ...item,
@@ -82,18 +81,17 @@ export async function POST(req: Request) {
 
   const db = getSupabaseAdmin();
 
-  // Fetch current product (status is NULL for active live rows)
+  // Fetch current product — products have status: null or 1 for active
   const { data: product } = await db
     .from('products')
-    .select('id, title, price, image_url, handle, stock_quantity, status')
+    .select('id, title, price, image_url, handle, stock_quantity, quantity, status')
     .eq('id', productId)
+    .or('status.eq.1,status.is.null') // Active products
     .maybeSingle();
 
-  if (!product || isInactiveStatus(product.status)) {
-    return NextResponse.json({ error: 'product_not_found' }, { status: 404 });
-  }
+  if (!product) return NextResponse.json({ error: 'product_not_found' }, { status: 404 });
   const hasStockLimit = product.stock_quantity !== null && product.stock_quantity !== undefined;
-  const currentStock = hasStockLimit ? Number(product.stock_quantity) : null;
+  const currentStock = hasStockLimit ? (product.stock_quantity ?? product.quantity ?? 0) : null;
   if (hasStockLimit && currentStock !== null && currentStock < 1) {
     return NextResponse.json({ error: 'out_of_stock' }, { status: 409 });
   }

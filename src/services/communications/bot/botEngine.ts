@@ -11,8 +11,6 @@ import { handleCart, handleAddToCart, handleCartQuantity, handleRemoveFromCart, 
 import { handleCheckout, handlePaymentCheck, handleCodCheckout } from './handlers/paymentHandler';
 import { handleHumanHandoff } from './handlers/humanHandoff';
 import { handleCancellation } from './handlers/cancellationHandler';
-import { isTestModeCommand, handleTestModeCommand } from './handlers/testModeHandler';
-import { handleMarketingOptOut } from '../marketing/optOutHandler';
 
 export async function processIncomingMessages(messages: any[]) {
   for (const msg of messages) {
@@ -28,7 +26,9 @@ async function processSingleMessage(msg: any) {
   const from: string = msg.from;
   if (!from) return;
 
-  // Parse message content first so admin test commands and opt-out keywords always work
+  const session = await getSession(from);
+
+  // Parse message content
   let textBody = '';
   let interactiveReplyId = '';
   let listReplyId = '';
@@ -41,34 +41,13 @@ async function processSingleMessage(msg: any) {
     } else if (msg.interactive?.type === 'list_reply') {
       listReplyId = msg.interactive.list_reply?.id || '';
     }
-  }
-
-  const normalizedText = textBody.toLowerCase();
-
-  // Admin test-mode toggle via WhatsApp (__test on/off/status/reset)
-  if (textBody && isTestModeCommand(textBody)) {
-    await handleTestModeCommand(from, textBody);
-    return;
-  }
-
-  // Mandatory STOP / START marketing opt-out handling
-  if (normalizedText === 'stop') {
-    await handleMarketingOptOut(from, 'unsubscribe');
-    return;
-  }
-  if (normalizedText === 'start') {
-    await handleMarketingOptOut(from, 'subscribe');
-    return;
-  }
-
-  const session = await getSession(from);
-
-  if (msg.type === 'order') {
+  } else if (msg.type === 'order') {
     await handleOrderReceived(from, msg.order, session);
     return;
   }
 
   const replyId = interactiveReplyId || listReplyId;
+  const normalizedText = textBody.toLowerCase();
 
   // --- HUMAN HANDOFF: bot goes completely silent ---
   if (session.state === 'HUMAN_HANDOFF') {
