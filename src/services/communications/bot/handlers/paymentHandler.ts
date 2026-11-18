@@ -1,9 +1,9 @@
-import { whatsappClient } from '../../providers/whatsapp/client';
+import { sendBotMessage } from '../botMessenger';
 import { updateSession, type WhatsAppSession } from '../sessionManager';
 import { getSupabaseAdmin } from '@/lib/supabaseAdmin';
 
 async function sendText(to: string, text: string) {
-  await whatsappClient.sendRaw({ messaging_product: 'whatsapp', to, type: 'text', text: { body: text } });
+  await sendBotMessage({ messaging_product: 'whatsapp', to, type: 'text', text: { body: text } });
 }
 
 async function getCartTotal(db: any, phone: string): Promise<number> {
@@ -130,7 +130,7 @@ export async function handlePaymentCheck(from: string, session: WhatsAppSession)
     // Clear WhatsApp cart
     await db.from('whatsapp_cart_items').delete().eq('phone', from);
   } else {
-    await whatsappClient.sendRaw({
+    await sendBotMessage({
       messaging_product: 'whatsapp',
       to: from,
       type: 'interactive',

@@ -105,7 +105,9 @@ export interface OutboundMessage {
   message_type: EventType;
   provider: ProviderName;
   template_name: string;
-  parameters: Record<string, string | number>;
+  parameters: Record<string, string | number> | Array<string | number>;
+  /** Optional dynamic URL button variable(s) for templates such as order_placed. */
+  button_parameters?: Array<string | number>;
   /** Idempotency key — composite of order_id + message_type by default. */
   dedupe_key: string;
   scheduled_for?: Date;

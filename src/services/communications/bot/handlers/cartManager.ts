@@ -1,4 +1,4 @@
-import { whatsappClient } from '../../providers/whatsapp/client';
+import { sendBotMessage } from '../botMessenger';
 import { updateSession, type WhatsAppSession } from '../sessionManager';
 import { getSupabaseAdmin } from '@/lib/supabaseAdmin';
 import { isInactiveStatus } from '@/utils/catalogue';
@@ -6,7 +6,7 @@ import { isInactiveStatus } from '@/utils/catalogue';
 const MAX_QTY = 10;
 
 async function sendText(to: string, text: string) {
-  await whatsappClient.sendRaw({ messaging_product: 'whatsapp', to, type: 'text', text: { body: text } });
+  await sendBotMessage({ messaging_product: 'whatsapp', to, type: 'text', text: { body: text } });
 }
 
 async function getCartItems(db: any, phone: string) {
@@ -22,7 +22,7 @@ export async function handleCart(from: string, session: WhatsAppSession) {
   const items = await getCartItems(db, from);
 
   if (items.length === 0) {
-    await whatsappClient.sendRaw({
+    await sendBotMessage({
       messaging_product: 'whatsapp',
       to: from,
       type: 'interactive',
@@ -58,7 +58,7 @@ export async function handleCart(from: string, session: WhatsAppSession) {
   }
   cartText += `*Total: \u20b9${total}*\n\nTap Checkout to place your order.`;
 
-  await whatsappClient.sendRaw({
+  await sendBotMessage({
     messaging_product: 'whatsapp',
     to: from,
     type: 'interactive',
@@ -132,7 +132,7 @@ export async function handleAddToCart(from: string, session: WhatsAppSession) {
   const { data: allItems } = await db.from('whatsapp_cart_items').select('id, quantity').eq('phone', from);
   const totalItems = (allItems || []).length;
 
-  await whatsappClient.sendRaw({
+  await sendBotMessage({
     messaging_product: 'whatsapp',
     to: from,
     type: 'interactive',
@@ -200,7 +200,7 @@ export async function handleEditCart(from: string, session: WhatsAppSession) {
     },
   ];
 
-  await whatsappClient.sendRaw({
+  await sendBotMessage({
     messaging_product: 'whatsapp',
     to: from,
     type: 'interactive',

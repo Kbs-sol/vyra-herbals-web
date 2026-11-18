@@ -1,5 +1,5 @@
-import { whatsappClient } from '../../providers/whatsapp/client';
-import { updateSession, type WhatsAppSession } from '../sessionManager';
+import { sendBotMessage } from '../botMessenger';
+import { type WhatsAppSession } from '../sessionManager';
 import { getSupabaseAdmin } from '@/lib/supabaseAdmin';
 
 export async function handleMainMenu(from: string, session: WhatsAppSession) {
@@ -52,7 +52,7 @@ export async function handleMainMenu(from: string, session: WhatsAppSession) {
     rows: fixedOptions
   });
 
-  await whatsappClient.sendRaw({
+  await sendBotMessage({
     messaging_product: 'whatsapp',
     to: from,
     type: 'interactive',

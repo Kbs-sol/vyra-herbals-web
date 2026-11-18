@@ -1,4 +1,4 @@
-import { whatsappClient } from '../../providers/whatsapp/client';
+import { sendBotMessage } from '../botMessenger';
 import { updateSession, type WhatsAppSession } from '../sessionManager';
 import { getSupabaseAdmin } from '@/lib/supabaseAdmin';
 
@@ -78,7 +78,7 @@ export async function handleOrderReceived(from: string, orderData: any, session:
 }
 
 async function sendText(to: string, text: string) {
-  await whatsappClient.sendRaw({
+  await sendBotMessage({
     messaging_product: 'whatsapp',
     to,
     type: 'text',

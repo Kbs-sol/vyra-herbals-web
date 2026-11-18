@@ -1,9 +1,9 @@
-import { whatsappClient } from '../../providers/whatsapp/client';
+import { sendBotMessage } from '../botMessenger';
 import { updateSession, type WhatsAppSession } from '../sessionManager';
 import { getSupabaseAdmin } from '@/lib/supabaseAdmin';
 
 async function sendText(to: string, text: string) {
-  await whatsappClient.sendRaw({ messaging_product: 'whatsapp', to, type: 'text', text: { body: text } });
+  await sendBotMessage({ messaging_product: 'whatsapp', to, type: 'text', text: { body: text } });
 }
 
 function validateAddress(text: string): { valid: boolean; reason?: string } {
@@ -26,7 +26,7 @@ export async function handleAddressInput(from: string, addressText: string, sess
     context: { ...session.context, address_draft: addressText }
   });
 
-  await whatsappClient.sendRaw({
+  await sendBotMessage({
     messaging_product: 'whatsapp',
     to: from,
     type: 'interactive',
@@ -90,7 +90,7 @@ export async function handleConfirmAddress(from: string, session: WhatsAppSessio
     }
   });
 
-  await whatsappClient.sendRaw({
+  await sendBotMessage({
     messaging_product: 'whatsapp',
     to: from,
     type: 'interactive',

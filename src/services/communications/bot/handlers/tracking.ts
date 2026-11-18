@@ -1,4 +1,4 @@
-import { whatsappClient } from '../../providers/whatsapp/client';
+import { sendBotMessage } from '../botMessenger';
 import { updateSession, type WhatsAppSession } from '../sessionManager';
 import { getSupabaseAdmin } from '@/lib/supabaseAdmin';
 
@@ -46,7 +46,7 @@ export async function handleTracking(from: string, session: WhatsAppSession) {
     text += `*Order #ORD-${o.id}*\nStatus: ${formatStatus(o.status)}\nDate: ${new Date(o.created_at).toLocaleDateString()}${trackLink}\n\n`;
   }
 
-  await whatsappClient.sendRaw({
+  await sendBotMessage({
     messaging_product: 'whatsapp',
     to: from,
     type: 'interactive',
@@ -87,7 +87,7 @@ function formatStatus(status: string) {
 }
 
 async function sendText(to: string, text: string) {
-  await whatsappClient.sendRaw({
+  await sendBotMessage({
     messaging_product: 'whatsapp',
     to,
     type: 'text',

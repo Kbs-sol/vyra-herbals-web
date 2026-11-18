@@ -14,7 +14,7 @@ export function validateOutboundMessage(message: OutboundMessage): void {
     throw new ValidationError('Outbound message is missing template_name');
   }
 
-  if (!message.order_id) {
+  if (!message.order_id && message.message_type !== 'MANUAL') {
     throw new ValidationError('Outbound message is missing order_id');
   }
 

@@ -459,7 +459,7 @@ export default function TestLabPage() {
                         {p.status === 1 ? 'Hide' : 'Show'}
                       </button>
                       <a
-                        href={`/product/${p.handle}`}
+                        href={`${(process.env.NEXT_PUBLIC_SITE_ORIGIN || 'https://www.vyraherbals.com').replace(/\/$/, '')}/product/${p.handle}`}
                         target="_blank"
                         rel="noreferrer"
                         style={{ fontSize: '0.75rem', color: '#2563eb' }}
@@ -615,7 +615,7 @@ export default function TestLabPage() {
                       <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap', marginTop: '0.25rem' }}>
                         {scenario.testUrl && (
                           <a
-                            href={scenario.testUrl}
+                            href={scenario.testUrl.startsWith('/admin') ? scenario.testUrl : `${(process.env.NEXT_PUBLIC_SITE_ORIGIN || 'https://www.vyraherbals.com').replace(/\/$/, '')}${scenario.testUrl}`}
                             target="_blank"
                             rel="noreferrer"
                             style={{

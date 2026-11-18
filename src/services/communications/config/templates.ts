@@ -16,11 +16,10 @@ function buildRegistry(): Partial<Record<EventType, TemplateDefinition>> {
   return {
     ORDER_PLACED: {
       name: process.env.WHATSAPP_TEMPLATE_ORDER_PLACED ?? 'order_placed',
-      // No customer-facing tracking page exists in this app yet, and Meta
-      // rejects/renders badly on blank placeholders — so the approved
-      // `order_placed` template takes three params, not four. Add
-      // 'tracking_link' back here the day a /track page ships.
-      parameterOrder: ['customer_name', 'order_id', 'total_amount'],
+      // Matches the approved Meta `order_placed` template:
+      // Body: {{1}}=customer_name, {{2}}=total_amount, {{3}}=tracking_id (or 'Pending'),
+      // plus URL button index 0 carrying [tracking_id].
+      parameterOrder: ['customer_name', 'total_amount', 'tracking_id'],
     },
     PAYMENT_CONFIRMED: {
       name: process.env.WHATSAPP_TEMPLATE_PAYMENT_CONFIRMED ?? 'payment_confirmed',

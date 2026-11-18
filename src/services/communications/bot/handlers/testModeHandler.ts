@@ -1,4 +1,4 @@
-import { whatsappClient } from '../../providers/whatsapp/client';
+import { sendBotMessage } from '../botMessenger';
 import { getSupabaseAdmin } from '@/lib/supabaseAdmin';
 
 /**
@@ -54,7 +54,7 @@ export function isTestModeCommand(text: string): boolean {
 
 export async function handleTestModeCommand(from: string, text: string): Promise<void> {
   const sendText = async (msg: string) => {
-    await whatsappClient.sendRaw({
+    await sendBotMessage({
       messaging_product: 'whatsapp',
       to: from,
       type: 'text',

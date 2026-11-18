@@ -1,5 +1,5 @@
 import { logger } from '../logging/logger';
-import { whatsappClient } from '../providers/whatsapp/client';
+import { sendBotMessage } from './botMessenger';
 import { getSession, updateSession } from './sessionManager';
 import { handleMainMenu } from './handlers/mainMenu';
 import { handleOrderReceived } from './handlers/orderReceiver';
@@ -13,6 +13,8 @@ import { handleHumanHandoff } from './handlers/humanHandoff';
 import { handleCancellation } from './handlers/cancellationHandler';
 import { isTestModeCommand, handleTestModeCommand } from './handlers/testModeHandler';
 import { handleMarketingOptOut } from '../marketing/optOutHandler';
+
+const HANDOFF_AUTO_EXPIRE_MS = 12 * 60 * 60 * 1000;
 
 export async function processIncomingMessages(messages: any[]) {
   for (const msg of messages) {
@@ -28,10 +30,16 @@ async function processSingleMessage(msg: any) {
   const from: string = msg.from;
   if (!from) return;
 
+  // Ignore reactions, ephemeral/unsupported Meta events, and system notices so we don't spam fallback text
+  if (!['text', 'interactive', 'button', 'order'].includes(msg.type)) {
+    return;
+  }
+
   // Parse message content first so admin test commands and opt-out keywords always work
   let textBody = '';
   let interactiveReplyId = '';
   let listReplyId = '';
+  let buttonReplyId = '';
 
   if (msg.type === 'text') {
     textBody = (msg.text?.body || '').trim();
@@ -41,6 +49,8 @@ async function processSingleMessage(msg: any) {
     } else if (msg.interactive?.type === 'list_reply') {
       listReplyId = msg.interactive.list_reply?.id || '';
     }
+  } else if (msg.type === 'button') {
+    buttonReplyId = (msg.button?.payload || msg.button?.text || '').trim();
   }
 
   const normalizedText = textBody.toLowerCase();
@@ -68,12 +78,22 @@ async function processSingleMessage(msg: any) {
     return;
   }
 
-  const replyId = interactiveReplyId || listReplyId;
+  const replyId = interactiveReplyId || listReplyId || buttonReplyId;
 
-  // --- HUMAN HANDOFF: bot goes completely silent ---
+  // --- HUMAN HANDOFF: stay silent unless stale (>12h) or user explicitly asks to resume bot ---
   if (session.state === 'HUMAN_HANDOFF') {
-    // Do not reply. Admin must reset session to IDLE.
-    return;
+    const updatedMs = session.updated_at ? Date.parse(session.updated_at) : NaN;
+    const isStale = Number.isFinite(updatedMs) && Date.now() - updatedMs > HANDOFF_AUTO_EXPIRE_MS;
+    const wantsBotResume =
+      ['menu', 'main menu', 'restart', 'bot'].includes(normalizedText) ||
+      replyId === 'MAIN_MENU';
+
+    if (!isStale && !wantsBotResume) {
+      return;
+    }
+
+    await updateSession(from, { state: 'IDLE', context: { ...session.context } });
+    session.state = 'IDLE';
   }
 
   // --- GLOBAL KEYWORD INTERCEPTORS ---
@@ -199,7 +219,7 @@ async function processSingleMessage(msg: any) {
 }
 
 async function sendText(to: string, text: string) {
-  await whatsappClient.sendRaw({
+  await sendBotMessage({
     messaging_product: 'whatsapp',
     to,
     type: 'text',

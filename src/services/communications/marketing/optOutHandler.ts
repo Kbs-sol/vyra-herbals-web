@@ -1,6 +1,7 @@
 import { tryNormalizePhone } from '@/services/communications/utils/phoneNormalizer';
 import { getSupabaseAdmin } from '@/lib/supabaseAdmin';
 import { whatsappClient } from '@/services/communications/providers/whatsapp/client';
+import { sendBotMessage } from '@/services/communications/bot/botMessenger';
 
 export async function handleMarketingOptOut(phone: string, action: 'subscribe' | 'unsubscribe') {
   const normalized = tryNormalizePhone(phone);
@@ -32,7 +33,7 @@ export async function handleMarketingOptOut(phone: string, action: 'subscribe' |
     : "You're back! You'll now receive exclusive offers from Vyra Herbals. 🌿";
 
   if (whatsappClient.isEnabled()) {
-    await whatsappClient.sendRaw({
+    await sendBotMessage({
       messaging_product: 'whatsapp',
       recipient_type: 'individual',
       to: normalized,

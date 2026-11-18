@@ -328,7 +328,7 @@ export default function BlogsPage() {
                             <div className="actions">
                               <button className="btn" onClick={() => openEditModal(b)}>Edit</button>
                               <button className="btn" onClick={() => togglePublish(b)}>{b.status === 1 ? 'Unpublish' : 'Publish'}</button>
-                              <a className="btn" target="_blank" rel="noreferrer" href={`/blogs/${b.handle}`}>Preview</a>
+                              <a className="btn" target="_blank" rel="noreferrer" href={`${(process.env.NEXT_PUBLIC_SITE_ORIGIN || 'https://www.vyraherbals.com').replace(/\/$/, '')}/blogs/${b.handle}`}>Preview</a>
                               <button className="btn danger" onClick={() => handleDelete(b.id as number)}>Delete</button>
                             </div>
                           </td>

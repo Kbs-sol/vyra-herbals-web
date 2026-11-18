@@ -574,7 +574,7 @@ export default function AdminMediaPage() {
                       </div>
                       <div className="prod-actions">
                         <a
-                          href={`/product/${encodeURIComponent(r.handle)}`}
+                          href={`${(process.env.NEXT_PUBLIC_SITE_ORIGIN || 'https://www.vyraherbals.com').replace(/\/$/, '')}/product/${encodeURIComponent(r.handle)}`}
                           target="_blank"
                           rel="noreferrer"
                           className="link"

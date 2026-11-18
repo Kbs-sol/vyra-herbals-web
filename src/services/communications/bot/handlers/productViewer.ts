@@ -1,4 +1,4 @@
-import { whatsappClient } from '../../providers/whatsapp/client';
+import { sendBotMessage } from '../botMessenger';
 import { updateSession, type WhatsAppSession } from '../sessionManager';
 import { getSupabaseAdmin } from '@/lib/supabaseAdmin';
 import { isInactiveStatus } from '@/utils/catalogue';
@@ -14,7 +14,7 @@ export async function handleProductViewer(from: string, productId: number, sessi
 
   const isTestActive = product?.category !== '__test__' || Number(product?.status) === 1;
   if (!product || isInactiveStatus(product.status) || !isTestActive) {
-    await whatsappClient.sendRaw({
+    await sendBotMessage({
       messaging_product: 'whatsapp',
       to: from,
       type: 'text',
@@ -63,7 +63,7 @@ export async function handleProductViewer(from: string, productId: number, sessi
   ].join('');
 
   if (isOos) {
-    await whatsappClient.sendRaw({
+    await sendBotMessage({
       messaging_product: 'whatsapp',
       to: from,
       type: 'interactive',
@@ -89,7 +89,7 @@ export async function handleProductViewer(from: string, productId: number, sessi
     buttons.push({ type: 'reply', reply: { id: 'CHECKOUT', title: '✔️ Checkout' } });
   }
 
-  await whatsappClient.sendRaw({
+  await sendBotMessage({
     messaging_product: 'whatsapp',
     to: from,
     type: 'interactive',

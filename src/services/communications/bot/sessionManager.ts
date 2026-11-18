@@ -15,6 +15,7 @@ export interface WhatsAppSession {
   phone_number: string;
   state: BotState;
   context: Record<string, any>;
+  updated_at?: string;
   // context fields used:
   // selected_product_id: number
   // cart_total: number

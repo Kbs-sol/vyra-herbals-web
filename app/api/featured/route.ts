@@ -35,35 +35,3 @@ export async function GET() {
         return NextResponse.json({ success: false, error: 'Internal Server Error' }, { status: 500 });
     }
 }
-
-export async function POST(req: Request) {
-    const supabase = createServerSupabase();
-
-    try {
-        const body = await req.json();
-        const { items } = body; // Expecting { items: [{ position: 1, product_id: 12 }, ...] }
-
-        if (!items || !Array.isArray(items)) {
-            return NextResponse.json({ success: false, error: 'Invalid body' }, { status: 400 });
-        }
-
-        // Upsert items (update or insert)
-        // We update each item individually or in batch using upsert
-        console.log('Updating featured items:', items);
-
-        const { data, error } = await supabase
-            .from('featured_selection')
-            .upsert(items, { onConflict: 'position' })
-            .select();
-
-        if (error) {
-            console.error('Error updating featured selection:', error);
-            return NextResponse.json({ success: false, error: error.message }, { status: 500 });
-        }
-
-        return NextResponse.json({ success: true, data });
-    } catch (error) {
-        console.error('Server error updating featured:', error);
-        return NextResponse.json({ success: false, error: 'Internal Server Error' }, { status: 500 });
-    }
-}

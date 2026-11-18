@@ -1,10 +1,10 @@
-import { whatsappClient } from '../../providers/whatsapp/client';
+import { sendBotMessage } from '../botMessenger';
 import { updateSession, type WhatsAppSession } from '../sessionManager';
 
 export async function handleHumanHandoff(from: string, session: WhatsAppSession) {
   await updateSession(from, { state: 'HUMAN_HANDOFF', context: session.context });
   
-  await whatsappClient.sendRaw({
+  await sendBotMessage({
     messaging_product: 'whatsapp',
     to: from,
     type: 'text',

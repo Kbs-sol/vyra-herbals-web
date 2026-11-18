@@ -19,12 +19,12 @@ export class OrderPlacedHandler extends BaseEventHandler<OrderPlacedEvent> {
     }
 
     const template = getTemplate('ORDER_PLACED');
+    const trackingValue = String(event.tracking_link || '').trim() || 'Pending';
 
     const values: Record<string, string | number> = {
       customer_name: (event.customer_name && event.customer_name !== 'Customer') ? event.customer_name : (event.customer_phone || 'Customer'),
-      order_id: event.order_id,
       total_amount: event.total_amount ? Number(event.total_amount).toFixed(2) : '0.00',
-      tracking_link: event.tracking_link ?? '',
+      tracking_id: trackingValue,
     };
 
     return {
@@ -34,6 +34,7 @@ export class OrderPlacedHandler extends BaseEventHandler<OrderPlacedEvent> {
       provider: 'whatsapp',
       template_name: template.name,
       parameters: pickOrdered(values, template.parameterOrder),
+      button_parameters: [trackingValue],
       dedupe_key: event.dedupe_key ?? `ORDER_PLACED:${event.order_id}`,
     };
   }

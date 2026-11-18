@@ -1,4 +1,4 @@
-import { whatsappClient } from '../../providers/whatsapp/client';
+import { sendBotMessage } from '../botMessenger';
 import { updateSession, type WhatsAppSession } from '../sessionManager';
 import { getSupabaseAdmin } from '@/lib/supabaseAdmin';
 import { isInactiveStatus } from '@/utils/catalogue';
@@ -36,7 +36,7 @@ export async function handleProductBrowser(from: string, session: WhatsAppSessio
     .slice(0, 10);
 
   if (products.length === 0) {
-    await whatsappClient.sendRaw({
+    await sendBotMessage({
       messaging_product: 'whatsapp',
       to: from,
       type: 'text',
@@ -64,7 +64,7 @@ export async function handleProductBrowser(from: string, session: WhatsAppSessio
     };
   });
 
-  await whatsappClient.sendRaw({
+  await sendBotMessage({
     messaging_product: 'whatsapp',
     to: from,
     type: 'interactive',

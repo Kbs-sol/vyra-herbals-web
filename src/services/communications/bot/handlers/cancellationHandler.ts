@@ -1,4 +1,4 @@
-import { whatsappClient } from '../../providers/whatsapp/client';
+import { sendBotMessage } from '../botMessenger';
 import { updateSession, type WhatsAppSession } from '../sessionManager';
 import { getSupabaseAdmin } from '@/lib/supabaseAdmin';
 
@@ -18,7 +18,7 @@ export async function handleCancellation(from: string, session: WhatsAppSession)
       await db.from('orders').update({ status: 'cancelled' }).eq('id', draftOrderId);
     } else if (order && ['placed', 'confirmed', 'shipped'].includes(order.status)) {
       // Order is real — can't cancel via bot
-      await whatsappClient.sendRaw({
+      await sendBotMessage({
         messaging_product: 'whatsapp',
         to: from,
         type: 'text',
@@ -31,7 +31,7 @@ export async function handleCancellation(from: string, session: WhatsAppSession)
   // Reset session but keep conversation history
   await updateSession(from, { state: 'IDLE', context: {} });
 
-  await whatsappClient.sendRaw({
+  await sendBotMessage({
     messaging_product: 'whatsapp',
     to: from,
     type: 'interactive',
