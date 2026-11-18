@@ -250,35 +250,48 @@ const CheckoutEntry: React.FC<Props> = ({ cartItems, product, quantity = 1 }) =>
         _origPush(state, title, url);
       };
 
-      // Grant `payment *` to Shiprocket's #headless-iframe synchronously right BEFORE
-      // custom.js connects #headless-container to the live DOM via .prepend(o) / .append(o).
-      // Chrome Android snapshots the iframe's Permissions-Policy at connection/navigation time,
-      // while pre-creating #headless-container manually would cause custom.js to skip creating .headless-modal.
+      const ensureIframePaymentAllow = (iframe: Element) => {
+        const cur = (iframe.getAttribute('allow') || '').trim();
+        if (/\bpayment\s+\*/.test(cur)) return;
+        const cleaned = cur
+          .split(';')
+          .map((s) => s.trim())
+          .filter((s) => s && !/^payment\b/i.test(s));
+        cleaned.push('payment *');
+        iframe.setAttribute('allow', cleaned.join('; '));
+      };
+
+      // Grant `payment *` to Shiprocket's #headless-iframe AND any nested gateway/Razorpay/Cashfree
+      // iframes synchronously right BEFORE they connect to the live DOM.
+      // Samsung Internet & Chrome Android snapshot Permissions-Policy when the iframe connects.
       const grantPaymentAllow = (nodes: unknown[]) => {
         for (const node of nodes) {
           if (!(node instanceof Element)) continue;
-          const iframes = node.tagName === 'IFRAME'
-            ? [node]
-            : Array.from(node.querySelectorAll('iframe'));
-          for (const iframe of iframes) {
-            const cur = iframe.getAttribute('allow') || '';
-            if (!cur.includes('payment')) {
-              iframe.setAttribute(
-                'allow',
-                `${cur}; payment *`.trim().replace(/^;\s*/, ''),
-              );
-            }
+          if (node.tagName === 'IFRAME') {
+            ensureIframePaymentAllow(node);
+          } else {
+            node.querySelectorAll('iframe').forEach(ensureIframePaymentAllow);
           }
         }
       };
 
       const _origPrepend = Element.prototype.prepend;
       const _origAppend = Element.prototype.append;
+      const _origAppendChild = Node.prototype.appendChild;
+      const _origInsertBefore = Node.prototype.insertBefore;
+      const _origCreateElement = document.createElement.bind(document);
+
       const restoreInsert = () => {
         if (Element.prototype.prepend !== _origPrepend) Element.prototype.prepend = _origPrepend;
         if (Element.prototype.append !== _origAppend) Element.prototype.append = _origAppend;
+        if (Node.prototype.appendChild !== _origAppendChild) Node.prototype.appendChild = _origAppendChild;
+        if (Node.prototype.insertBefore !== _origInsertBefore) Node.prototype.insertBefore = _origInsertBefore;
+        if (document.createElement !== _origCreateElement) document.createElement = _origCreateElement;
       };
-      const insertRestoreTimer = setTimeout(restoreInsert, 15000);
+      // Keep hooks active through OTP + address + payment (10 min max, or until modal closes in onDone).
+      const HOOK_TTL_MS = 10 * 60 * 1000;
+      const insertRestoreTimer = setTimeout(restoreInsert, HOOK_TTL_MS);
+
       Element.prototype.prepend = function (...nodes: (Node | string)[]) {
         try { grantPaymentAllow(nodes); } catch { /* ignore */ }
         return _origPrepend.apply(this, nodes);
@@ -287,18 +300,28 @@ const CheckoutEntry: React.FC<Props> = ({ cartItems, product, quantity = 1 }) =>
         try { grantPaymentAllow(nodes); } catch { /* ignore */ }
         return _origAppend.apply(this, nodes);
       };
+      Node.prototype.appendChild = function <T extends Node>(node: T): T {
+        try { grantPaymentAllow([node]); } catch { /* ignore */ }
+        return _origAppendChild.call(this, node) as T;
+      };
+      Node.prototype.insertBefore = function <T extends Node>(node: T, child: Node | null): T {
+        try { grantPaymentAllow([node]); } catch { /* ignore */ }
+        return _origInsertBefore.call(this, node, child) as T;
+      };
+      document.createElement = function (tagName: string, options?: ElementCreationOptions) {
+        const el = _origCreateElement(tagName, options);
+        if (typeof tagName === 'string' && tagName.toLowerCase() === 'iframe') {
+          try { ensureIframePaymentAllow(el); } catch { /* ignore */ }
+        }
+        return el;
+      } as typeof document.createElement;
 
-      // Secondary guard for any later payment subframes created after initial modal mount.
+      // Secondary guard for any later payment subframes created via innerHTML or portal updates.
       const observer = new MutationObserver(() => {
-        document.querySelectorAll('iframe').forEach((iframe) => {
-          const cur = iframe.getAttribute('allow') || '';
-          if (!cur.includes('payment')) {
-            iframe.setAttribute('allow', `${cur}; payment *`.trim().replace(/^;\s*/, ''));
-          }
-        });
+        document.querySelectorAll('iframe').forEach(ensureIframePaymentAllow);
       });
       observer.observe(document.body, { childList: true, subtree: true });
-      setTimeout(() => observer.disconnect(), 60000);
+      const observerTimer = setTimeout(() => observer.disconnect(), HOOK_TTL_MS);
 
       // Failure guard. When Shiprocket's servers cannot load the session, the iframe posts
       // {trigger:'headless-redirect', actions:[{action:'redirectTo', data:{url: <fallbackUrl>?attributes[fastrr_redirect]=1..}}]}
@@ -333,6 +356,8 @@ const CheckoutEntry: React.FC<Props> = ({ cartItems, product, quantity = 1 }) =>
       const onDone = () => {
         clearTimeout(pushRestoreTimer);
         clearTimeout(insertRestoreTimer);
+        clearTimeout(observerTimer);
+        observer.disconnect();
         if (guardTimer) clearTimeout(guardTimer);
         window.removeEventListener('message', onFailureMessage, true);
         restorePush();
