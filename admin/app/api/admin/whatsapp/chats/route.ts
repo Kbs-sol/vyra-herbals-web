@@ -26,6 +26,8 @@ export async function GET(req: NextRequest) {
       .from('whatsapp_chat_messages')
       .select('*')
       .or(`phone_number.eq.${withCountry},phone_number.eq.${tenDigit}`)
+      .neq('message_type', 'unsupported')
+      .neq('body', '[unsupported message type]')
       .order('created_at', { ascending: true })
       .limit(200);
 
@@ -40,7 +42,7 @@ export async function GET(req: NextRequest) {
       .or(`phone_number.eq.${withCountry},phone_number.eq.${tenDigit}`)
       .maybeSingle();
 
-    // Get customer name / email safely
+    // Get customer name / email safely (fallback to inbound WhatsApp profile name)
     let user: any = null;
     try {
       const { data: userData } = await db
@@ -51,10 +53,14 @@ export async function GET(req: NextRequest) {
       user = userData;
     } catch {}
 
+    const inboundName = (messages || []).find(
+      (m: any) => m.direction === 'inbound' && m.sender_name && m.sender_name !== 'Customer'
+    )?.sender_name;
+
     return NextResponse.json({
       success: true,
       phone: withCountry,
-      customer: user || { name: 'Customer' },
+      customer: user || { name: inboundName || 'Customer' },
       session: session || { state: 'IDLE' },
       messages: messages || []
     });
@@ -73,10 +79,12 @@ export async function GET(req: NextRequest) {
       console.warn('[ChatsAPI] Error loading sessions:', sessionsError.message);
     }
 
-    // 2. Get latest messages if chat table exists
+    // 2. Get latest messages if chat table exists (skipping Meta 'unsupported' placeholders)
     const { data: recentMessages, error: messagesError } = await db
       .from('whatsapp_chat_messages')
       .select('*')
+      .neq('message_type', 'unsupported')
+      .neq('body', '[unsupported message type]')
       .order('created_at', { ascending: false })
       .limit(500);
 
@@ -103,9 +111,13 @@ export async function GET(req: NextRequest) {
     // Merge recent messages
     (recentMessages || []).forEach(msg => {
       const p = msg.phone_number;
+      const profileName = msg.direction === 'inbound' && msg.sender_name && msg.sender_name !== 'Customer'
+        ? msg.sender_name
+        : undefined;
       if (!threadMap.has(p)) {
         threadMap.set(p, {
           phone_number: p,
+          customer_name: profileName,
           state: 'IDLE',
           last_updated: msg.created_at,
           last_message: msg.body,
@@ -114,6 +126,9 @@ export async function GET(req: NextRequest) {
       } else {
         const item = threadMap.get(p);
         item.messages_count = (item.messages_count || 0) + 1;
+        if (!item.customer_name && profileName) {
+          item.customer_name = profileName;
+        }
         if (!item.has_latest_msg) {
           item.last_message = msg.body;
           item.has_latest_msg = true;
@@ -142,7 +157,8 @@ export async function GET(req: NextRequest) {
         });
 
         threadMap.forEach((val, key) => {
-          val.customer_name = userMap.get(key) || userMap.get(key.replace(/^91/, '')) || 'Customer';
+          val.customer_name =
+            userMap.get(key) || userMap.get(key.replace(/^91/, '')) || val.customer_name || 'Customer';
         });
       } catch (err: any) {
         console.warn('[ChatsAPI] User name lookup skipped:', err?.message);

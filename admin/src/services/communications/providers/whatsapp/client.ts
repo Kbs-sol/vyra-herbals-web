@@ -49,56 +49,100 @@ export class WhatsAppClient extends CommunicationProvider {
     }
 
     const payload: WhatsAppSendPayload = buildTemplatePayload(message);
+    if (payload.type !== 'template') {
+      throw new ProviderError('Expected template payload');
+    }
+
     const url = `${GRAPH_API_BASE}/${GRAPH_API_VERSION}/${this.phoneNumberId}/messages`;
+    const primaryLang = payload.template.language.code || 'en';
+    const langsToTry = [
+      primaryLang,
+      ...['en', 'en_US', 'en_GB'].filter((l) => l !== primaryLang),
+    ];
 
     const start = Date.now();
-    let response: Response;
-    try {
-      response = await fetch(url, {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${this.accessToken}`,
-          'Content-Type': 'application/json',
+    let lastStatus = 500;
+    let lastCode: string | number | undefined;
+    let lastMessage = 'Unknown WhatsApp API error';
+
+    for (let i = 0; i < langsToTry.length; i++) {
+      const lang = langsToTry[i];
+      const attemptPayload: WhatsAppSendPayload = {
+        ...payload,
+        template: {
+          ...payload.template,
+          language: { code: lang },
         },
-        body: JSON.stringify(payload),
-      });
-    } catch (networkErr) {
-      // fetch() throws on network-level failures (DNS, timeout, refused, etc.)
-      const err = networkErr as Error;
-      logger.error('whatsapp_send_network_error', {
-        order_id: message.order_id,
-        error: err.message,
-        duration_ms: Date.now() - start,
-      });
-      throw new ProviderError(err.message ?? 'Network error calling WhatsApp API');
-    }
+      };
 
-    const json = (await response.json().catch(() => ({}))) as
-      | WhatsAppApiSuccessResponse
-      | WhatsAppApiErrorResponse;
+      let response: Response;
+      try {
+        response = await fetch(url, {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${this.accessToken}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify(attemptPayload),
+        });
+      } catch (networkErr) {
+        // fetch() throws on network-level failures (DNS, timeout, refused, etc.)
+        const err = networkErr as Error;
+        logger.error('whatsapp_send_network_error', {
+          order_id: message.order_id,
+          error: err.message,
+          duration_ms: Date.now() - start,
+        });
+        throw new ProviderError(err.message ?? 'Network error calling WhatsApp API');
+      }
 
-    if (!response.ok || 'error' in json) {
+      const json = (await response.json().catch(() => ({}))) as
+        | WhatsAppApiSuccessResponse
+        | WhatsAppApiErrorResponse;
+
+      if (response.ok && !('error' in json)) {
+        const success = json as WhatsAppApiSuccessResponse;
+        const messageId = success.messages?.[0]?.id;
+
+        logger.info('whatsapp_send_succeeded', {
+          order_id: message.order_id,
+          template: message.template_name,
+          language: lang,
+          message_id: messageId,
+          duration_ms: Date.now() - start,
+        });
+
+        return { success: true, message_id: messageId, raw: success };
+      }
+
       const errBody = json as WhatsAppApiErrorResponse;
-      const message_ = errBody.error?.message ?? `WhatsApp API error (HTTP ${response.status})`;
-      logger.error('whatsapp_send_failed', {
+      lastStatus = response.status;
+      lastCode = errBody.error?.code;
+      lastMessage = errBody.error?.message ?? `WhatsApp API error (HTTP ${response.status})`;
+
+      // 132001 = Template name does not exist in the translation (e.g. approved in en_US instead of en)
+      const isTranslationMismatch = Number(lastCode) === 132001;
+      if (!isTranslationMismatch || i === langsToTry.length - 1) {
+        break;
+      }
+
+      logger.warn('whatsapp_template_language_fallback', {
         order_id: message.order_id,
-        status: response.status,
-        error: message_,
-        duration_ms: Date.now() - start,
+        template: message.template_name,
+        failed_lang: lang,
+        next_lang: langsToTry[i + 1],
       });
-      throw new ProviderError(message_, response.status, errBody.error?.code);
     }
 
-    const success = json as WhatsAppApiSuccessResponse;
-    const messageId = success.messages?.[0]?.id;
-
-    logger.info('whatsapp_send_succeeded', {
+    logger.error('whatsapp_send_failed', {
       order_id: message.order_id,
-      message_id: messageId,
+      template: message.template_name,
+      status: lastStatus,
+      code: lastCode,
+      error: lastMessage,
       duration_ms: Date.now() - start,
     });
-
-    return { success: true, message_id: messageId, raw: success };
+    throw new ProviderError(lastMessage, lastStatus, lastCode);
   }
 
   /**

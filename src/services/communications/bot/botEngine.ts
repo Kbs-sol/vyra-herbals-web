@@ -3,7 +3,7 @@ import { sendBotMessage } from './botMessenger';
 import { getSession, updateSession } from './sessionManager';
 import { handleMainMenu } from './handlers/mainMenu';
 import { handleOrderReceived } from './handlers/orderReceiver';
-import { handleAddressInput, handleConfirmAddress } from './handlers/addressReceiver';
+import { handleAddressInput, handleConfirmAddress, handleAltPhoneInput, handleSkipAltPhone } from './handlers/addressReceiver';
 import { handleTracking } from './handlers/tracking';
 import { handleProductBrowser } from './handlers/productBrowser';
 import { handleProductViewer } from './handlers/productViewer';
@@ -170,6 +170,11 @@ async function processSingleMessage(msg: any) {
     return;
   }
 
+  if (replyId === 'SKIP_ALT_PHONE') {
+    await handleSkipAltPhone(from, session);
+    return;
+  }
+
   if (replyId === 'CHECK_PAYMENT_STATUS') {
     await handlePaymentCheck(from, session);
     return;
@@ -205,6 +210,14 @@ async function processSingleMessage(msg: any) {
         await handleAddressInput(from, textBody, session);
       } else if (textBody) {
         await sendText(from, 'Please share your complete delivery address including Name, Street, City, State, and Pincode.');
+      }
+      break;
+
+    case 'AWAITING_ALT_PHONE':
+      if (['skip', 'same', 'no'].includes(normalizedText)) {
+        await handleSkipAltPhone(from, session);
+      } else if (textBody) {
+        await handleAltPhoneInput(from, textBody, session);
       }
       break;
 

@@ -7,6 +7,7 @@ export type BotState =
   | 'BUILDING_CART'      // Cart review interaction
   | 'AWAITING_ADDRESS'   // Customer typing delivery address
   | 'CONFIRMING_ADDRESS' // Bot showed address, waiting for confirm or edit
+  | 'AWAITING_ALT_PHONE' // Bot asked for alternate mobile number
   | 'AWAITING_PAYMENT'   // Payment link sent
   | 'ORDER_CONFIRMED'    // Payment confirmed
   | 'HUMAN_HANDOFF';     // Bot silent until admin resets
@@ -25,6 +26,7 @@ export interface WhatsAppSession {
   // payment_link_sent_at: string (ISO timestamp)
   // address_draft: string
   // address_confirmed: object
+  // alternate_phone: string | null
   // cod_selected: boolean
 }
 

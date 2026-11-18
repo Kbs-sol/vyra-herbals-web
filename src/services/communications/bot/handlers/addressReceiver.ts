@@ -55,38 +55,17 @@ export async function handleConfirmAddress(from: string, session: WhatsAppSessio
 
   const db = getSupabaseAdmin();
 
-  // Update order with confirmed address and shipping details
+  // Save confirmed address on the draft order first
   await db.from('orders').update({
     shipping_address: address,
     shipping_data: { phone: from, address },
   }).eq('id', draftOrderId);
 
-  // Get order total for payment
-  const { data: order } = await db
-    .from('orders')
-    .select('total_amount')
-    .eq('id', draftOrderId)
-    .maybeSingle();
-
-  const totalAmount = order?.total_amount ?? session.context?.cart_total ?? 0;
-
-  // Generate Easebuzz payment link
-  const txnid = `WA-ORD-${draftOrderId}`;
-  const baseUrl = (
-    process.env.NEXT_PUBLIC_APP_URL ||
-    process.env.NEXT_PUBLIC_SITE_ORIGIN ||
-    'https://vyraherbals.com'
-  ).replace(/\/$/, '');
-  const paymentLink = `${baseUrl}/checkout/pay?order_id=${draftOrderId}&source=whatsapp`;
-
   await updateSession(from, {
-    state: 'AWAITING_PAYMENT',
+    state: 'AWAITING_ALT_PHONE',
     context: {
       ...session.context,
       address_confirmed: address,
-      txnid,
-      payment_link: paymentLink,
-      payment_link_sent_at: new Date().toISOString(),
     }
   });
 
@@ -96,9 +75,100 @@ export async function handleConfirmAddress(from: string, session: WhatsAppSessio
     type: 'interactive',
     interactive: {
       type: 'button',
+      body: {
+        text: `✅ *Address confirmed!*\n\n📱 Please reply with an *alternate mobile number* for courier/delivery contact (10 digits), or tap *Skip* to proceed.`
+      },
+      action: {
+        buttons: [
+          { type: 'reply', reply: { id: 'SKIP_ALT_PHONE', title: '⏭️ Skip (Same No.)' } },
+          { type: 'reply', reply: { id: 'EDIT_ADDRESS', title: '\u270f\ufe0f Edit Address' } },
+        ]
+      }
+    }
+  });
+}
+
+export async function handleAltPhoneInput(from: string, phoneText: string, session: WhatsAppSession) {
+  let digits = phoneText.replace(/\D/g, '');
+  if (digits.length === 12 && digits.startsWith('91')) digits = digits.slice(2);
+  if (digits.length === 11 && digits.startsWith('0')) digits = digits.slice(1);
+
+  if (!/^\d{10}$/.test(digits)) {
+    await sendText(
+      from,
+      '❌ Please enter a valid 10-digit mobile number (e.g. *9876543210*), or type *Skip* to continue without an alternate number.'
+    );
+    return;
+  }
+
+  await proceedToPaymentStep(from, session, digits);
+}
+
+export async function handleSkipAltPhone(from: string, session: WhatsAppSession) {
+  await proceedToPaymentStep(from, session, null);
+}
+
+async function proceedToPaymentStep(from: string, session: WhatsAppSession, alternatePhone: string | null) {
+  const address = session.context?.address_confirmed || session.context?.address_draft;
+  const draftOrderId = session.context?.draft_order_id;
+
+  if (!address || !draftOrderId) {
+    await updateSession(from, { state: 'IDLE', context: {} });
+    await sendText(from, 'Session expired. Please type *Menu* to start again.');
+    return;
+  }
+
+  const db = getSupabaseAdmin();
+
+  // Persist confirmed address + optional alternate mobile number on the draft order
+  await db.from('orders').update({
+    shipping_address: address,
+    shipping_data: {
+      phone: from,
+      address,
+      ...(alternatePhone ? { alternate_phone: alternatePhone, alt_phone: alternatePhone } : {}),
+    },
+  }).eq('id', draftOrderId);
+
+  const { data: order } = await db
+    .from('orders')
+    .select('total_amount')
+    .eq('id', draftOrderId)
+    .maybeSingle();
+
+  const totalAmount = order?.total_amount ?? session.context?.cart_total ?? 0;
+
+  const txnid = `WA-ORD-${draftOrderId}`;
+  const baseUrl = (
+    process.env.NEXT_PUBLIC_APP_URL ||
+    process.env.NEXT_PUBLIC_SITE_ORIGIN ||
+    'https://www.vyraherbals.com'
+  ).replace(/\/$/, '');
+  const paymentLink = `${baseUrl}/checkout/pay?order_id=${draftOrderId}&source=whatsapp`;
+
+  await updateSession(from, {
+    state: 'AWAITING_PAYMENT',
+    context: {
+      ...session.context,
+      address_confirmed: address,
+      alternate_phone: alternatePhone,
+      txnid,
+      payment_link: paymentLink,
+      payment_link_sent_at: new Date().toISOString(),
+    }
+  });
+
+  const altPhoneNote = alternatePhone ? `\n📞 Alternate No: ${alternatePhone}` : '';
+
+  await sendBotMessage({
+    messaging_product: 'whatsapp',
+    to: from,
+    type: 'interactive',
+    interactive: {
+      type: 'button',
       header: { type: 'text', text: '💳 Complete Payment' },
       body: {
-        text: `✅ Address confirmed!\n\n*Order Total: \u20b9${totalAmount}*\n\nClick the button below to pay securely:\n\n${paymentLink}\n\nAfter paying, tap *I've Paid* to confirm.`
+        text: `✅ Details saved!${altPhoneNote}\n\n*Order Total: \u20b9${totalAmount}*\n\nClick the button below to pay securely:\n\n${paymentLink}\n\nAfter paying, tap *I've Paid* to confirm.`
       },
       footer: { text: 'Secured by Easebuzz' },
       action: {

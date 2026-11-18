@@ -39,6 +39,12 @@ export default function WhatsAppLiveChatsPage() {
   const [sending, setSending] = useState(false);
 
   const messagesEndRef = useRef<HTMLDivElement>(null);
+  const activePhoneRef = useRef<string | null>(null);
+  const lastScrolledKeyRef = useRef<string>('');
+
+  useEffect(() => {
+    activePhoneRef.current = activePhone;
+  }, [activePhone]);
 
   // 1. Fetch conversation threads
   const fetchThreads = async () => {
@@ -47,8 +53,8 @@ export default function WhatsAppLiveChatsPage() {
       const data = await res.json();
       if (data.success && Array.isArray(data.threads)) {
         setThreads(data.threads);
-        // Default select first thread if none selected
-        if (!activePhone && data.threads.length > 0) {
+        // Only default-select first thread if user has not picked a thread yet
+        if (!activePhoneRef.current && data.threads.length > 0) {
           setActivePhone(data.threads[0].phone_number);
         }
       }
@@ -73,6 +79,7 @@ export default function WhatsAppLiveChatsPage() {
       const res = await fetch(`/api/admin/whatsapp/chats?phone=${encodeURIComponent(phone)}`);
       const data = await res.json();
       if (data.success) {
+        if (activePhoneRef.current && activePhoneRef.current !== phone) return;
         setMessages(data.messages || []);
         setActiveCustomer(data.customer || null);
         setActiveSession(data.session || null);
@@ -86,6 +93,7 @@ export default function WhatsAppLiveChatsPage() {
 
   useEffect(() => {
     if (activePhone) {
+      lastScrolledKeyRef.current = '';
       fetchActiveMessages(activePhone, true);
       const interval = setInterval(() => fetchActiveMessages(activePhone, false), 4000); // Poll active chat every 4s
       return () => clearInterval(interval);
@@ -93,10 +101,16 @@ export default function WhatsAppLiveChatsPage() {
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activePhone]);
 
-  // Scroll to bottom when messages update
+  // Scroll to bottom ONLY when opening a thread or when a genuinely new message arrives
   useEffect(() => {
-    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [messages]);
+    if (!activePhone || messages.length === 0) return;
+    const lastMsg = messages[messages.length - 1];
+    const scrollKey = `${activePhone}:${messages.length}:${lastMsg?.id ?? ''}`;
+    if (lastScrolledKeyRef.current !== scrollKey) {
+      lastScrolledKeyRef.current = scrollKey;
+      messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+    }
+  }, [activePhone, messages]);
 
   // 3. Send message
   const handleSendMessage = async (e?: React.FormEvent) => {

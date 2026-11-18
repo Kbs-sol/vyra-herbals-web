@@ -41,5 +41,30 @@ export async function GET(req: Request) {
     ...resolveDeliveryStatusTemplate(status),
   }));
 
-  return NextResponse.json({ templates: [...templates, ...deliveryTemplates] });
+  let metaTemplates: any[] = [];
+  let metaError: string | null = null;
+  const wabaId = process.env.WHATSAPP_BUSINESS_ACCOUNT_ID;
+  const accessToken = process.env.WHATSAPP_ACCESS_TOKEN;
+  if (wabaId && accessToken) {
+    try {
+      const res = await fetch(
+        `https://graph.facebook.com/v19.0/${wabaId}/message_templates?fields=name,status,language,category,components&limit=100`,
+        { headers: { Authorization: `Bearer ${accessToken}` }, cache: 'no-store' }
+      );
+      const json = await res.json().catch(() => ({}));
+      if (res.ok && Array.isArray(json.data)) {
+        metaTemplates = json.data;
+      } else {
+        metaError = json?.error?.message || `HTTP ${res.status}`;
+      }
+    } catch (e: any) {
+      metaError = e?.message || 'Meta template fetch failed';
+    }
+  }
+
+  return NextResponse.json({
+    templates: [...templates, ...deliveryTemplates],
+    meta_templates: metaTemplates,
+    meta_error: metaError,
+  });
 }

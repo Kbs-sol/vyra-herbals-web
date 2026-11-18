@@ -90,20 +90,32 @@ export async function POST(req: Request) {
     await Promise.allSettled(
       incomingMessages.map(async (m: any) => {
         try {
-          // Extract the text body from the message (text, button reply, etc.)
-          let body: string = '[unsupported message type]';
+          if (['unsupported', 'system', 'ephemeral', 'request_welcome'].includes(m.type)) {
+            return;
+          }
+
+          let body = '';
           if (m.type === 'text' && m.text?.body) body = m.text.body;
           else if (m.type === 'interactive') {
             const btn = m.interactive?.button_reply;
             const list = m.interactive?.list_reply;
             if (btn?.title) body = `Button: ${btn.title}`;
             else if (list?.title) body = `List: ${list.title}`;
-          } else if (m.type === 'button' && m.button?.text) body = m.button.text;
+          } else if (m.type === 'button' && (m.button?.text || m.button?.payload)) {
+            body = m.button.text || m.button.payload;
+          } else if (m.type === 'reaction') {
+            body = m.reaction?.emoji ? `[reaction: ${m.reaction.emoji}]` : '[reaction removed]';
+          } else if (m.type === 'sticker') body = '[sticker]';
+          else if (m.type === 'location') {
+            const loc = m.location?.name || m.location?.address || '';
+            body = loc ? `[location] ${loc}` : '[location shared]';
+          } else if (m.type === 'contacts') body = '[contact shared]';
           else if (m.type === 'image') body = m.image?.caption ? `[image] ${m.image.caption}` : '[image]';
           else if (m.type === 'audio') body = '[audio]';
           else if (m.type === 'video') body = m.video?.caption ? `[video] ${m.video.caption}` : '[video]';
           else if (m.type === 'document') body = `[document] ${m.document?.filename || ''}`.trim();
           else if (m.type === 'order') body = '[cart submitted]';
+          else body = `[${m.type || 'message'}]`;
 
           await Promise.allSettled([
             logChatMessage({
