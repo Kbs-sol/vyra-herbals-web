@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server';
 import { whatsappClient } from '@/services/communications/providers/whatsapp/client';
 import { verifyWebhookHandshake } from '@/services/communications/providers/whatsapp/webhookHandler';
 import { updateDeliveryStatusByMessageId } from '@/services/communications/logging/messageLogger';
+import { logInboundMessage } from '@/services/communications/logging/inboundLogger';
 import { logChatMessage, updateChatMessageStatus } from '@/services/communications/bot/chatLogger';
 import { logger } from '@/services/communications/logging/logger';
 
@@ -104,14 +105,17 @@ export async function POST(req: Request) {
           else if (m.type === 'document') body = `[document] ${m.document?.filename || ''}`.trim();
           else if (m.type === 'order') body = '[cart submitted]';
 
-          await logChatMessage({
-            phone_number: m.from,
-            direction: 'inbound',
-            sender_name: m.profileName || 'Customer',
-            message_type: m.type || 'text',
-            body,
-            raw_payload: m,
-          });
+          await Promise.allSettled([
+            logChatMessage({
+              phone_number: m.from,
+              direction: 'inbound',
+              sender_name: m.profileName || 'Customer',
+              message_type: m.type || 'text',
+              body,
+              raw_payload: m,
+            }),
+            logInboundMessage(m),
+          ]);
         } catch (err: any) {
           logger.error('inbound_log_failed', { error: err?.message, from: m?.from });
         }
@@ -120,22 +124,17 @@ export async function POST(req: Request) {
   }
 
   // 3. Process Incoming Messages (Conversational Bot)
-  // Dynamic import to avoid circular dependencies and keep the webhook hot path fast
+  // Must be awaited in serverless environments (Vercel) — returning a response
+  // freezes the Lambda execution context immediately, aborting un-awaited promises.
   if (incomingMessages.length > 0) {
-    // Process asynchronously so we don't block the 200 OK response to Meta
-    import('@/services/communications/bot/botEngine')
-      .then(({ processIncomingMessages }) => {
-        processIncomingMessages(incomingMessages).catch((err) => {
-          logger.error('whatsapp_bot_processing_error', { error: err.message });
-        });
-      })
-      .catch((err) => {
-        logger.error('whatsapp_bot_import_error', { error: err.message });
-      });
+    try {
+      const { processIncomingMessages } = await import('@/services/communications/bot/botEngine');
+      await processIncomingMessages(incomingMessages);
+    } catch (err: any) {
+      logger.error('whatsapp_bot_processing_error', { error: err?.message });
+    }
   }
 
-  // Meta requires a fast 200 regardless of downstream processing outcome,
-  // or it will back off and eventually disable the webhook.
   return NextResponse.json({ 
     received_updates: updates.length,
     received_messages: incomingMessages.length 

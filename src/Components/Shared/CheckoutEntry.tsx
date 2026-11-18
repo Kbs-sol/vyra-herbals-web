@@ -250,6 +250,56 @@ const CheckoutEntry: React.FC<Props> = ({ cartItems, product, quantity = 1 }) =>
         _origPush(state, title, url);
       };
 
+      // Grant `payment *` to Shiprocket's #headless-iframe synchronously right BEFORE
+      // custom.js connects #headless-container to the live DOM via .prepend(o) / .append(o).
+      // Chrome Android snapshots the iframe's Permissions-Policy at connection/navigation time,
+      // while pre-creating #headless-container manually would cause custom.js to skip creating .headless-modal.
+      const grantPaymentAllow = (nodes: unknown[]) => {
+        for (const node of nodes) {
+          if (!(node instanceof Element)) continue;
+          const iframes = node.tagName === 'IFRAME'
+            ? [node]
+            : Array.from(node.querySelectorAll('iframe'));
+          for (const iframe of iframes) {
+            const cur = iframe.getAttribute('allow') || '';
+            if (!cur.includes('payment')) {
+              iframe.setAttribute(
+                'allow',
+                `${cur}; payment *`.trim().replace(/^;\s*/, ''),
+              );
+            }
+          }
+        }
+      };
+
+      const _origPrepend = Element.prototype.prepend;
+      const _origAppend = Element.prototype.append;
+      const restoreInsert = () => {
+        if (Element.prototype.prepend !== _origPrepend) Element.prototype.prepend = _origPrepend;
+        if (Element.prototype.append !== _origAppend) Element.prototype.append = _origAppend;
+      };
+      const insertRestoreTimer = setTimeout(restoreInsert, 15000);
+      Element.prototype.prepend = function (...nodes: (Node | string)[]) {
+        try { grantPaymentAllow(nodes); } catch { /* ignore */ }
+        return _origPrepend.apply(this, nodes);
+      };
+      Element.prototype.append = function (...nodes: (Node | string)[]) {
+        try { grantPaymentAllow(nodes); } catch { /* ignore */ }
+        return _origAppend.apply(this, nodes);
+      };
+
+      // Secondary guard for any later payment subframes created after initial modal mount.
+      const observer = new MutationObserver(() => {
+        document.querySelectorAll('iframe').forEach((iframe) => {
+          const cur = iframe.getAttribute('allow') || '';
+          if (!cur.includes('payment')) {
+            iframe.setAttribute('allow', `${cur}; payment *`.trim().replace(/^;\s*/, ''));
+          }
+        });
+      });
+      observer.observe(document.body, { childList: true, subtree: true });
+      setTimeout(() => observer.disconnect(), 60000);
+
       // Failure guard. When Shiprocket's servers cannot load the session, the iframe posts
       // {trigger:'headless-redirect', actions:[{action:'redirectTo', data:{url: <fallbackUrl>?attributes[fastrr_redirect]=1..}}]}
       // and custom.js answers with window.location.href = url: a full page reload that drops the buyer on the
@@ -277,18 +327,27 @@ const CheckoutEntry: React.FC<Props> = ({ cartItems, product, quantity = 1 }) =>
           document.getElementById(id)?.remove(),
         );
         document.body.style.overflow = 'auto';
+        document.body.style.height = '';
         document.querySelectorAll('.sr-headless-checkout').forEach((e) => e.removeAttribute('disabled'));
       };
       const onDone = () => {
         clearTimeout(pushRestoreTimer);
+        clearTimeout(insertRestoreTimer);
         if (guardTimer) clearTimeout(guardTimer);
         window.removeEventListener('message', onFailureMessage, true);
         restorePush();
+        restoreInsert();
         setBusy(false);
       };
+      // Clear any orphaned Shiprocket container from an interrupted attempt so CHECKOUT_ALREADY_INIT never drops clicks.
+      if (document.getElementById('fastrr-main-container') || document.getElementById('headless-container')) {
+        closeFastrrDrawer();
+      }
       // capture phase on window runs before custom.js's bubble-phase listener
       window.addEventListener('message', onFailureMessage, true);
-      guardTimer = setTimeout(() => window.removeEventListener('message', onFailureMessage, true), 10 * 60 * 1000);
+      guardTimer = setTimeout(() => {
+        window.removeEventListener('message', onFailureMessage, true);
+      }, 10 * 60 * 1000);
 
       // Prefer the officially documented Custom Website handler when available;
       // fall back to HeadlessCheckout.addToCart.

@@ -25,16 +25,18 @@ export class WhatsAppClient extends CommunicationProvider {
   readonly name = 'whatsapp';
 
   private get phoneNumberId(): string {
-    return process.env.WHATSAPP_PHONE_NUMBER_ID ?? '';
+    return (process.env.WHATSAPP_PHONE_NUMBER_ID ?? '').trim().replace(/^["']|["']$/g, '');
   }
 
   private get accessToken(): string {
-    return process.env.WHATSAPP_ACCESS_TOKEN ?? '';
+    const raw = (process.env.WHATSAPP_ACCESS_TOKEN ?? '').trim().replace(/^["']|["']$/g, '');
+    return raw.replace(/^Bearer\s+/i, '');
   }
 
   isEnabled(): boolean {
+    const enabled = (process.env.WHATSAPP_ENABLED ?? '').toLowerCase().trim().replace(/^["']|["']$/g, '');
     return (
-      process.env.WHATSAPP_ENABLED === 'true' &&
+      enabled === 'true' &&
       !!this.phoneNumberId &&
       !!this.accessToken
     );
