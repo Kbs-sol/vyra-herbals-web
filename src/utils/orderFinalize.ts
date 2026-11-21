@@ -306,14 +306,12 @@ export const finalizeOrderFromSession = async (
             external_id: inserted.user_id ? String(inserted.user_id) : undefined,
           },
           sourceUrl: `${process.env.NEXT_PUBLIC_SITE_ORIGIN || 'https://vyraherbals.com'}/order-placed/${inserted.id}`,
+          ip: opts.capi?.ip,
+          userAgent: opts.capi?.userAgent,
+          fbp: opts.capi?.fbp,
+          fbc: opts.capi?.fbc,
         });
       }
-        ip: opts.capi?.ip,
-        userAgent: opts.capi?.userAgent,
-        fbp: opts.capi?.fbp,
-        fbc: opts.capi?.fbc,
-        sourceUrl: opts.capi?.sourceUrl,
-      });
     } catch (capiErr) {
       // Never throw — a broken CAPI attempt is a marketing loss, not a business loss.
       console.warn('[finalizeOrderFromSession] CAPI Purchase send failed:', (capiErr as Error).message);
