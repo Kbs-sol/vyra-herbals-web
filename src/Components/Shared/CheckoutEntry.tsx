@@ -211,8 +211,9 @@ const CheckoutEntry: React.FC<Props> = ({ cartItems, product, quantity = 1 }) =>
             0,
           )
         : 0;
+      const checkoutItems = isDirect ? [{ ...(product || {}), quantity }] : cartItems;
       trackEvent('InitiateCheckout', {
-        content_ids: lines.map((l) => String(l.id)),
+        content_ids: checkoutItems.map((l: any) => String(l.handle || l.id)),
         content_type: 'product',
         value,
         currency: 'INR',

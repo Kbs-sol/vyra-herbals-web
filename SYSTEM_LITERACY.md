@@ -331,12 +331,19 @@ conversions tracked. The three most valuable events (view_item, add_to_cart,
 begin_checkout, purchase) are all wired with correct `items` arrays now.
 The rest are helpers ready to drop in.
 
-### 4.3 Meta Conversions API — the server-side backup
+### 4.3 Meta Conversions API & Catalogue Alignment (Updated Nov 2026 by VJ)
 
 Browser Meta Pixel is blocked by iOS Safari ITP, ad-blockers, and CSPs on
 about 20-40% of traffic. `src/utils/metaCapi.ts` re-posts the same events
 server-side so Meta's attribution and audience building recover the lost
 signal. Meta de-duplicates using `event_id`.
+
+#### Critical Catalogue & Content ID Contract
+- **Meta Catalogue & Google Merchant Center Feed**: `app/feed.xml` exports each product using `<g:id>{product.handle}</g:id>` (e.g. `VYRA-OIL-100`, `vyra-healthy-hair-kit`).
+- **Events Contract**: All pixel & CAPI events (`ViewContent`, `AddToCart`, `InitiateCheckout`, `Purchase`) MUST pass `product.handle` in `content_ids` (falling back to `product.sku` or `product.id`). Passing raw database integers caused Meta to drop 100% of Advantage+ catalogue matches with "Invalid Content ID".
+- **Purchase Value & Currency**: Meta strictly requires `value` to be a positive decimal (`> 0`) with 3-letter currency code `INR`. In `OrderPlaced.tsx`, `orderFinalize.ts`, and `shiprocketOrder.ts`, purchase events are guarded to only fire when `value > 0`.
+- **Deduplication ID**: Both browser pixel and server CAPI purchase events must use `order_<transaction_id>` (prioritizing `txn_id || String(order.id)`) to deduplicate accurately.
+- **Order Tracking Link**: `/order-placed` renders a direct "Track Order" button linking to `/track-order?awb=<awb>` when an AWB code exists from iCarry.
 
 **Where to call it:** wherever you have a server-side confirmation of the
 event. The obvious one is **Purchase** — call `capiPurchase({...})` from
