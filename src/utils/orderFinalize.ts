@@ -280,29 +280,34 @@ export const finalizeOrderFromSession = async (
     try {
       const shipping = inserted.shipping_data || orderData?.shippingData || {};
       const items = (inserted.items || orderData?.orderItems || []).map((p: any) => ({
-        id: String(p.product_id || p.id),
+        id: String(p.handle || p.sku || p.product_id || p.id),
         quantity: Number(p.quantity || p.qty || 1),
         price: Number(p.price || p.unit_price || 0),
         title: p.title || p.name,
         category: p.category,
       }));
       const nameParts = String(shipping.fullName || shipping.name || '').trim().split(/\s+/);
-      await capiPurchase({
-        order_id: inserted.txn_id || inserted.order_id || inserted.id,
-        total: Number(inserted.total_amount ?? opts.paymentAmount ?? 0),
-        currency: 'INR',
-        items,
-        customer: {
-          email: shipping.email || orderData?.email,
-          phone: shipping.phone || shipping.mobile || orderData?.phone,
-          first_name: nameParts[0],
-          last_name: nameParts.slice(1).join(' ') || undefined,
-          city: shipping.city,
-          state: shipping.state,
-          zip: shipping.pincode || shipping.zip || shipping.postalCode,
-          country: 'in',
-          external_id: inserted.user_id ? String(inserted.user_id) : undefined,
-        },
+      const purchaseTotal = Number(inserted.total_amount ?? opts.paymentAmount ?? 0);
+      if (purchaseTotal > 0) {
+        await capiPurchase({
+          order_id: inserted.txn_id || inserted.order_id || inserted.id,
+          total: Number(purchaseTotal.toFixed(2)),
+          currency: 'INR',
+          items,
+          customer: {
+            email: shipping.email || orderData?.email,
+            phone: shipping.phone || shipping.mobile || orderData?.phone,
+            first_name: nameParts[0],
+            last_name: nameParts.slice(1).join(' ') || undefined,
+            city: shipping.city,
+            state: shipping.state,
+            zip: shipping.pincode || shipping.zip || shipping.postalCode,
+            country: 'in',
+            external_id: inserted.user_id ? String(inserted.user_id) : undefined,
+          },
+          sourceUrl: `${process.env.NEXT_PUBLIC_SITE_ORIGIN || 'https://vyraherbals.com'}/order-placed/${inserted.id}`,
+        });
+      }
         ip: opts.capi?.ip,
         userAgent: opts.capi?.userAgent,
         fbp: opts.capi?.fbp,

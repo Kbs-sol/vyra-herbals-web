@@ -168,25 +168,30 @@ const OrderPlaced = () => {
         // Sending the full `items` array is what powers GA4's e-commerce
         // reports — without it revenue-by-SKU stays empty.
         const orderItems = (data.items || data.products || []).map((p: any) => ({
-          item_id: String(p.product_id || p.id),
+          item_id: String(p.handle || p.sku || p.product_id || p.id),
           item_name: p.title || p.name || p.product_name || 'Vyra product',
           item_category: p.category || undefined,
           item_brand: 'Vyra Herbals',
           quantity: Number(p.quantity || p.qty || 1),
           price: Number(p.price || p.unit_price || 0),
         }));
-        trackEvent('Purchase', {
-          transaction_id: data.txn_id || String(data.id),
-          value: Number(data.total_amount ?? data.order_amount ?? 0),
-          currency: 'INR',
-          num_items: orderItems.reduce((n: number, i: any) => n + (i.quantity || 1), 0),
-          tax: Number(data.tax || 0) || undefined,
-          shipping: Number(data.shipping_charges || data.shipping || 0) || undefined,
-          coupon: data.coupon_code || undefined,
-          items: orderItems,
-          content_type: 'product',
-          content_ids: orderItems.map((i: any) => i.item_id),
-        });
+
+        const purchaseValue = Number(data.total_amount ?? data.order_amount ?? 0);
+        // Meta strictly requires value to be a valid positive number
+        if (purchaseValue > 0) {
+          trackEvent('Purchase', {
+            transaction_id: data.txn_id || String(data.order_id || data.id),
+            value: Number(purchaseValue.toFixed(2)),
+            currency: 'INR',
+            num_items: orderItems.reduce((n: number, i: any) => n + (i.quantity || 1), 0),
+            tax: Number(data.tax || 0) || undefined,
+            shipping: Number(data.shipping_charges || data.shipping || 0) || undefined,
+            coupon: data.coupon_code || undefined,
+            items: orderItems,
+            content_type: 'product',
+            content_ids: orderItems.map((i: any) => i.item_id),
+          });
+        }
 
         // Best-effort cart cleanup if any of the cart items match this order.
         if (cartItems.length > 0) {
@@ -334,6 +339,16 @@ const OrderPlaced = () => {
                   >
                     {copied ? <><FaCheck /> Copied</> : <><FaRegCopy /> Copy</>}
                   </button>
+                  {awb && (
+                    <a
+                      href={`/track-order?awb=${encodeURIComponent(awb)}`}
+                      className="track-link-btn ms-2"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                    >
+                      Track Order
+                    </a>
+                  )}
                 </span>
               }
             />
@@ -520,6 +535,24 @@ const Wrapper = styled.div`
   .copy-btn:hover {
     background: #704a0d;
     color: #fff;
+  }
+
+  .track-link-btn {
+    display: inline-flex;
+    align-items: center;
+    background: #0f5132;
+    color: #fff !important;
+    border-radius: 6px;
+    padding: 0.2rem 0.75rem;
+    font-size: 0.85rem;
+    font-weight: 600;
+    text-decoration: none;
+    transition: background 0.2s ease;
+  }
+
+  .track-link-btn:hover {
+    background: #0b3d26;
+    color: #fff !important;
   }
 
   .awb-pending {

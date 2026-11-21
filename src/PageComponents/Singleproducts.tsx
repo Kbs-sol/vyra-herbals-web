@@ -169,13 +169,14 @@ const Singleproducts: React.FC<SingleproductsProps> = ({ initialProduct = null }
         setProduct(data);
         setMainImage(data.image_url);
 
-        // Track ViewContent event
+        // Track ViewContent event with catalog handle matching feed.xml <g:id>
+        const catalogId = data.handle || String(data.id);
         trackEvent('ViewContent', {
           content_name: data.title,
           content_category: data.category_name || 'Herbal',
-          content_ids: [data.id],
+          content_ids: [catalogId],
           content_type: 'product',
-          value: data.price,
+          value: Number(data.price || 0),
           currency: 'INR'
         });
 

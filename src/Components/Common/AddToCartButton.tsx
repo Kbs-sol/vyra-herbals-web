@@ -28,11 +28,11 @@ const AddToCartButton = (props) => {
     await addItemToCart(productId, quantity, product);
     
     // Track AddToCart — GA4 + Meta Pixel (browser) + Meta CAPI (server, via
-    // /api/events/meta), all deduplicated via the shared event_id. The named
-    // helper takes care of storing the event_id in sessionStorage so a
-    // matching InitiateCheckout / Purchase can reference the same journey.
+    // /api/events/meta), all deduplicated via the shared event_id.
+    // Content ID uses product.handle so it matches the Meta Catalogue (<g:id> in feed.xml).
+    const catalogId = product?.handle || String(productId);
     addToCart({
-      item_id: productId,
+      item_id: catalogId,
       item_name: product?.title,
       item_category: product?.category,
       item_brand: 'Vyra Herbals',

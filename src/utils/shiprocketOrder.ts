@@ -238,26 +238,35 @@ export async function finalizeShiprocketOrder(
     try {
       const ship = order.shipping_data || {};
       const nameParts = String(ship.fullName || '').trim().split(/\s+/);
-      await capiPurchase({
-        // Same id the browser Pixel uses on /order-placed, so Meta dedupes the pair.
-        order_id: txnId,
-        total: Number(order.total_amount) || 0,
-        currency: 'INR',
-        items: items.map((i) => ({ id: String(i.id), quantity: i.quantity, price: i.price, title: i.title, category: i.category })),
-        customer: {
-          email: ship.email,
-          phone: ship.phone,
-          first_name: nameParts[0],
-          last_name: nameParts.slice(1).join(' ') || undefined,
-          city: ship.city,
-          state: ship.state,
-          zip: ship.pincode,
-          country: 'in',
-          external_id: userId ? String(userId) : undefined,
-        },
-        // No visitor ip / user agent: this runs server-to-server from Shiprocket.
-        sourceUrl: `${process.env.NEXT_PUBLIC_SITE_ORIGIN || 'https://vyraherbals.com'}/order-placed/${order.id}`,
-      });
+      const purchaseTotal = Number(order.total_amount) || 0;
+      if (purchaseTotal > 0) {
+        await capiPurchase({
+          // Same id the browser Pixel uses on /order-placed (String(order.id) or txnId), so Meta dedupes the pair.
+          order_id: txnId || String(order.id),
+          total: Number(purchaseTotal.toFixed(2)),
+          currency: 'INR',
+          items: items.map((i) => ({
+            id: String(i.handle || i.sku || i.id),
+            quantity: i.quantity,
+            price: i.price,
+            title: i.title,
+            category: i.category,
+          })),
+          customer: {
+            email: ship.email,
+            phone: ship.phone,
+            first_name: nameParts[0],
+            last_name: nameParts.slice(1).join(' ') || undefined,
+            city: ship.city,
+            state: ship.state,
+            zip: ship.pincode,
+            country: 'in',
+            external_id: userId ? String(userId) : undefined,
+          },
+          // No visitor ip / user agent: this runs server-to-server from Shiprocket.
+          sourceUrl: `${process.env.NEXT_PUBLIC_SITE_ORIGIN || 'https://vyraherbals.com'}/order-placed/${order.id}`,
+        });
+      }
     } catch (e) {
       console.warn('[shiprocket] CAPI Purchase failed:', (e as Error).message);
     }

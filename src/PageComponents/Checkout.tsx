@@ -534,7 +534,7 @@ const Checkout = ({
     const items = cartItems || (product ? [{ ...product, quantity }] : []);
     const totalPrice = items.reduce((total, item) => total + (Number(item.quantity) * Number(item.price)), 0);
     const gaItems = items.map((i: any) => ({
-      item_id: String(i.id),
+      item_id: String(i.handle || i.id),
       item_name: i.title || i.name || 'Vyra product',
       item_category: i.category || i.category_name || undefined,
       item_brand: 'Vyra Herbals',
