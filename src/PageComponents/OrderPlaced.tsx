@@ -177,10 +177,26 @@ const OrderPlaced = () => {
         }));
 
         const purchaseValue = Number(data.total_amount ?? data.order_amount ?? 0);
-        // Meta strictly requires value to be a valid positive number
-        if (purchaseValue > 0) {
+        // Meta strictly requires value to be a valid positive number.
+        // Guard against page reloads / revisits so the browser fires Purchase exactly once per order.
+        const orderUniqueId = String(data.txn_id || data.order_id || data.id);
+        const purchaseGuardKey = `vh_order_tracked_${orderUniqueId}`;
+        const alreadyTracked = typeof window !== 'undefined' && (
+          sessionStorage.getItem(purchaseGuardKey) || localStorage.getItem(purchaseGuardKey)
+        );
+
+        if (purchaseValue > 0 && !alreadyTracked) {
+          if (typeof window !== 'undefined') {
+            try {
+              sessionStorage.setItem(purchaseGuardKey, 'true');
+              localStorage.setItem(purchaseGuardKey, 'true');
+            } catch {
+              // Ignore storage quota or privacy mode errors
+            }
+          }
+
           trackEvent('Purchase', {
-            transaction_id: data.txn_id || String(data.order_id || data.id),
+            transaction_id: orderUniqueId,
             value: Number(purchaseValue.toFixed(2)),
             currency: 'INR',
             num_items: orderItems.reduce((n: number, i: any) => n + (i.quantity || 1), 0),
