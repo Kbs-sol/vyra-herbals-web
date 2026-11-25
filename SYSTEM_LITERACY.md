@@ -342,8 +342,17 @@ signal. Meta de-duplicates using `event_id`.
 - **Meta Catalogue & Google Merchant Center Feed**: `app/feed.xml` exports each product using `<g:id>{product.handle}</g:id>` (e.g. `VYRA-OIL-100`, `vyra-healthy-hair-kit`).
 - **Events Contract**: All pixel & CAPI events (`ViewContent`, `AddToCart`, `InitiateCheckout`, `Purchase`) MUST pass `product.handle` in `content_ids` (falling back to `product.sku` or `product.id`). Passing raw database integers caused Meta to drop 100% of Advantage+ catalogue matches with "Invalid Content ID".
 - **Purchase Value & Currency**: Meta strictly requires `value` to be a positive decimal (`> 0`) with 3-letter currency code `INR`. In `OrderPlaced.tsx`, `orderFinalize.ts`, and `shiprocketOrder.ts`, purchase events are guarded to only fire when `value > 0`.
-- **Deduplication ID**: Both browser pixel and server CAPI purchase events must use `order_<transaction_id>` (prioritizing `txn_id || String(order.id)`) to deduplicate accurately.
+- **Deduplication ID & Client-Side Guard (PR #17)**:
+  - Both browser pixel and server CAPI purchase events must use `order_<transaction_id>` (prioritizing `txn_id || String(order.id)`) to deduplicate accurately.
+  - To prevent duplicate purchase events when customers refresh `/order-placed/[orderId]` or revisit from SMS/WhatsApp links, `OrderPlaced.tsx` maintains a client storage guard (`vh_order_tracked_<id>`). The browser dispatches `Purchase` only once per order ID.
 - **Order Tracking Link**: `/order-placed` renders a direct "Track Order" button linking to `/track-order?awb=<awb>` when an AWB code exists from iCarry.
+
+### 4.4 Social Proof & Category Product Reviews (Updated Nov 2026 by VJ)
+- **Category Page Review Hydration**: In `app/category/[categoryName]/page.tsx`, the server pre-fetches approved reviews from Supabase alongside products so that product cards (`ProductCard2.tsx`) display real star ratings and review counts instead of falling back to `(No Reviews)`.
+- **Dynamic Order Social Proof Banner**: In `src/PageComponents/Singleproducts.tsx`, the "X+ People ordered this in last 30 days" badge is computed via `getDynamicOrderCount(product.id, product.ordered_count_30_days)` in `src/utils/socialProof.ts`.
+  - **Floor at 33**: Even new products or low DB counts never display below 33.
+  - **Daily Seeded Determinism**: Changes daily so numbers feel fresh and live, but remains completely stable during a user's session on the same day (preventing suspicious jumping on page reload).
+  - **Real Order Scaling**: As actual verified orders in the database grow above 33, the badge naturally scales up on top of real store performance.
 
 **Where to call it:** wherever you have a server-side confirmation of the
 event. The obvious one is **Purchase** — call `capiPurchase({...})` from
@@ -485,16 +494,25 @@ permanent token** in production:
 
 ---
 
-## 6. Payments — Easebuzz
+## 6. Checkout & Payments Architecture (Updated Nov 2026)
 
+The storefront operates a multi-tier checkout infrastructure designed for high conversion, UPI auto-launch on mobile, and zero-downtime fallback:
+
+### 6.1 Shiprocket Headless Checkout (Primary)
+- **Engine**: Shiprocket Fastrr headless modal integration (`custom.js` bundle) launched seamlessly over the existing page without disruptive redirects.
+- **Dynamic Permission Policies & CSP**: Configured in `next.config.ts` to allow Android Web Payments (`payment` in Permissions-Policy), `intent://` scheme, `samsungpay://`, and `frame-src` for payment gateway drawer iframes so Indian UPI apps (GPay, PhonePe, Paytm, CRED) invoke directly without browser security blocks.
+- **Custom Callback Flow**: Intercepts headless success and webhook signals (`/api/shiprocket/order/webhook`) to book the order, trigger CAPI conversion events, sync to iCarry, and dispatch WhatsApp templates.
+- **Failover / Fallback**: If Shiprocket credentials are deactivated or the modal encounters an issue, the client intercepts the failure and falls back in-place to the native checkout drawer.
+
+### 6.2 Native Payments — Easebuzz & Cash on Delivery (Secondary / Fallback)
 - **SDK integration:** `src/utils/easebuzz.ts`
 - **Server routes:**
   - `POST /api/payment/initiate` — hashes the request with `EASEBUZZ_SALT` and returns the redirect URL.
-  - `POST /api/payment/success` — Easebuzz webhook. Verifies the hash BEFORE marking the order paid.
-  - `POST /api/payment/cod` — cash on delivery path (skips gateway; still marks the order confirmed).
-  - `POST /api/payment/failed` — records failure for the /payment-failed screen.
-- **iCarry hand-off:** on payment success, `orderFinalize.ts` calls `orderShipment.ts` which books an iCarry AWB and writes it back on the order row. WhatsApp `shipment_created` fires from the same flow. Any failure at either step never fails the order — see the "wrapped so WhatsApp failure can never fail the order" note in `WHATSAPP_GO_LIVE.md`.
-- **Attribution:** don't forget the referral exclusion in §4.4 or every purchase attributes to Easebuzz.
+  - `POST /api/payment/success` — Easebuzz webhook/callback. Verifies SHA-512 hash BEFORE marking the order paid.
+  - `POST /api/payment/cod` — cash on delivery path (skips gateway; records order confirmed, books AWB, fires CAPI Purchase & WhatsApp confirmation).
+  - `POST /api/payment/failed` — records failure for the `/payment-failed` screen.
+- **iCarry hand-off:** On payment success, `orderFinalize.ts` calls `orderShipment.ts` which books an iCarry AWB and writes it back on the order row. WhatsApp `shipment_created` fires from the same flow. Any failure at either step never fails the order.
+- **Payment Reconciliation Cron**: `/api/cron/reconcile-payments` sweeps every 15 minutes to verify any pending Easebuzz transactions directly with Easebuzz's server, finalizing any orders where the user's browser dropped connection before reaching `surl`.
 
 ## 7. Shipping — iCarry
 
@@ -504,12 +522,18 @@ permanent token** in production:
 - **WhatsApp delivery updates:** the sync action fires the appropriate template (`order_shipped`, `out_for_delivery`, `delivered`, …). See `app/api/admin/orders/sync-status/route.ts`.
 - **Automating status sync:** add a Vercel cron entry in `vercel.cron.json` hitting `/api/cron/icarry-sync` on your desired schedule; guard with `CRON_SECRET`.
 
-## 8. Admin Panel
+## 8. Admin Panel & Intelligence Suite
 
 - **Auth:** JWT cookie `admin_token` signed with `JWT_SECRET`. `requireAdmin(request)` in `src/utils/adminAuth.ts` gates every admin API route. Fail loud when `JWT_SECRET` is missing.
 - **Login:** `/admin/login` — supports both `ADMIN_PASSWORD_HASH` (scrypt) and `ADMIN_PASSWORD` (plaintext fallback for staging).
-- **Sections:** Dashboard, Orders (with iCarry sync, WhatsApp resend, PDF invoice via `jspdf`), Products, Categories, Ingredients, Blogs, Reviews, Testimonials, Coupons, Customers, Inquiries, Settings, Before-After (image gallery), WhatsApp Inbox, WhatsApp Broadcast.
-- **Data:** every admin API route pulls through `getSupabaseAdmin()` (service-role key, bypasses RLS). Never call service-role from the browser.
+- **Core Sections:** Dashboard, Orders (with iCarry sync, WhatsApp resend, PDF invoice via `jspdf`), Products, Categories, Ingredients, Blogs, Reviews, Testimonials, Coupons, Customers, Inquiries, Settings, Before-After (image gallery), WhatsApp Inbox, WhatsApp Broadcast.
+- **Advanced Intelligence Modules**:
+  - `/admin/business-intelligence`: Real-time analytics, revenue trends, AOV, payment-method split (COD vs Online vs Shiprocket), repeat purchase rates, and conversion funnels.
+  - `/admin/customer-intelligence`: Customer lifetime value (LTV), cohort retention curves, search by phone/email, and audience export for Meta custom audiences and WhatsApp broadcasts.
+  - `/admin/test-lab`: Safe sandbox to test WhatsApp message templates, preview payload bindings, and test dry-run notifications against designated admin numbers (`ADMIN_WHATSAPP_PHONE`) without spamming real customers.
+  - `/admin/chats`: Live WhatsApp chat console with 4-second polling, customer takeover mode, unread counters, and delivery status badges (sent, delivered, read).
+  - `/admin/shiprocket`: Web UI to input, test live against Fastrr API, and save AES-256-GCM encrypted credentials directly to database without requiring code redeployments.
+- **Data:** Every admin API route pulls through `getSupabaseAdmin()` (service-role key, bypasses RLS). Never call service-role from the browser.
 - **Noindex:** `app/admin/layout.tsx` sets `robots: 'noindex, nofollow'` sitewide for /admin/*.
 
 ### 8.1 Common admin tasks

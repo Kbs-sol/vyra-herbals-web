@@ -2,6 +2,7 @@ import type { Metadata } from 'next';
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { getLiveProducts } from '@/utils/catalogue';
+import { createServerSupabase } from '@/utils/supabaseClient';
 import {
   breadcrumbJsonLd,
   buildCategoryMetadata,
@@ -38,6 +39,7 @@ interface CategoryDataRow {
   image_url: string | null;
   price: number | string | null;
   category: string | null;
+  reviews?: any[];
 }
 
 async function fetchCategory(rawSlug: string): Promise<{
@@ -59,9 +61,55 @@ async function fetchCategory(rawSlug: string): Promise<{
 
     if (data.length === 0) return null;
 
+    // Fetch approved reviews so category product cards display real star ratings
+    // and review counts instead of "(No Reviews)".
+    const productIds = data.map((p) => p.id).filter((id) => id != null);
+    let reviews: any[] = [];
+    if (productIds.length > 0) {
+      try {
+        const supabase = createServerSupabase();
+        const { data: approvedReviews, error: reviewsError } = await supabase
+          .from('reviews')
+          .select('*')
+          .in('product_id', productIds)
+          .eq('status', 1);
+
+        if (reviewsError) {
+          const { data: allReviews } = await supabase
+            .from('reviews')
+            .select('*')
+            .in('product_id', productIds);
+          reviews = allReviews || [];
+        } else {
+          reviews = approvedReviews || [];
+        }
+      } catch (err) {
+        console.warn('[category] reviews fetch failed:', (err as Error).message);
+      }
+    }
+
+    const productsWithReviews = data.map((product) => {
+      const productReviews = (reviews || [])
+        .filter((r) => r.product_id === product.id)
+        .map((r) => ({
+          id: r.id ?? null,
+          product_id: r.product_id,
+          rating: r.rating,
+          reviewer_name: r.reviewer_name || r.reviewer || 'Anonymous',
+          review_text: r.review_text || r.comment || '',
+          status: typeof r.status === 'string' ? Number(r.status) : r.status ?? 0,
+          created_at: r.created_at || r.date || null,
+          review_date: r.created_at || r.date || null,
+        }));
+      return {
+        ...product,
+        reviews: productReviews,
+      };
+    });
+
     // Use whichever spelling the DB actually stored for the human name.
     const displayName = (data.find((r) => r.category)?.category as string) || humanised;
-    return { name: displayName, slug: rawSlug, products: data as unknown as CategoryDataRow[] };
+    return { name: displayName, slug: rawSlug, products: productsWithReviews as unknown as CategoryDataRow[] };
   } catch (e) {
     console.error('[category] unexpected error:', (e as Error).message);
     return null;

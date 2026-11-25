@@ -37,6 +37,7 @@ import QuantitySelector from "../Components/Common/QuantitySelector";
 import IngredientsSection from "../Components/Product/IngredientsSection";
 
 import { trackEvent } from "@/utils/analytics";
+import { getDynamicOrderCount } from "@/utils/socialProof";
 
 interface SingleproductsProps {
   /**
@@ -533,9 +534,8 @@ const Singleproducts: React.FC<SingleproductsProps> = ({ initialProduct = null }
               <div className="details-content">
                 <span className="mb-1 user-stat d-inline-block d-xl-none">
                   <SVGIcon iconName={"line-graph"} className={undefined} />
-                  {(product.ordered_count_30_days || 0) +
-                    "+" +
-                    " People ordered this in last 30 days"}
+                  {getDynamicOrderCount(product.id, product.ordered_count_30_days) +
+                    "+ People ordered this in last 30 days"}
                 </span>
                 <h3 className="details-name"> {product.title} </h3>
                 <p> {product.description} </p>
@@ -575,9 +575,8 @@ const Singleproducts: React.FC<SingleproductsProps> = ({ initialProduct = null }
                   </span>
                   <span className="ms-3 user-stat d-none d-xl-inline-block">
                     <SVGIcon iconName={"line-graph"} className={undefined} />
-                    {(product.ordered_count_30_days || 0) +
-                      "+" +
-                      " People ordered this in last 30 days"}
+                    {getDynamicOrderCount(product.id, product.ordered_count_30_days) +
+                      "+ People ordered this in last 30 days"}
                   </span>
                 </div>
 
