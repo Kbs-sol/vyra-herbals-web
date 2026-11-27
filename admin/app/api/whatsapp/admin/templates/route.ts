@@ -43,8 +43,19 @@ export async function GET(req: Request) {
 
   let metaTemplates: any[] = [];
   let metaError: string | null = null;
+  let phoneHealth: {
+    display_phone_number?: string;
+    verified_name?: string;
+    quality_rating?: string;
+    messaging_limit_tier?: string;
+    status?: string;
+  } | null = null;
+  let sentLast24h = 0;
+
   const wabaId = process.env.WHATSAPP_BUSINESS_ACCOUNT_ID;
+  const phoneNumberId = process.env.WHATSAPP_PHONE_NUMBER_ID;
   const accessToken = process.env.WHATSAPP_ACCESS_TOKEN;
+
   if (wabaId && accessToken) {
     try {
       const res = await fetch(
@@ -62,9 +73,39 @@ export async function GET(req: Request) {
     }
   }
 
+  if (phoneNumberId && accessToken) {
+    try {
+      const res = await fetch(
+        `https://graph.facebook.com/v19.0/${phoneNumberId}?fields=display_phone_number,verified_name,quality_rating,messaging_limit_tier,status`,
+        { headers: { Authorization: `Bearer ${accessToken}` }, cache: 'no-store' }
+      );
+      const json = await res.json().catch(() => ({}));
+      if (res.ok && !json?.error) {
+        phoneHealth = json;
+      }
+    } catch {
+      // Non-fatal: still return templates
+    }
+  }
+
+  try {
+    const { getSupabaseAdmin } = await import('@/lib/supabaseAdmin');
+    const sinceIso = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
+    const { count } = await getSupabaseAdmin()
+      .from('whatsapp_messages')
+      .select('id', { count: 'exact', head: true })
+      .in('status', ['sent', 'delivered', 'read'])
+      .gte('created_at', sinceIso);
+    sentLast24h = count ?? 0;
+  } catch {
+    // Non-fatal
+  }
+
   return NextResponse.json({
     templates: [...templates, ...deliveryTemplates],
     meta_templates: metaTemplates,
     meta_error: metaError,
+    phone_health: phoneHealth,
+    sent_last_24h: sentLast24h,
   });
 }

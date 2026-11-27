@@ -23,8 +23,34 @@ export class CommunicationError extends Error {
 
 export class ProviderError extends CommunicationError {
   constructor(message: string, status?: number, code?: string | number) {
-    const permanentCodes = [400, 401, 403, 404];
-    const retryable = status ? !permanentCodes.includes(status) : true;
+    const permanentHttp = [400, 401, 403, 404];
+    // Meta WhatsApp codes that MUST NOT trigger immediate retry loops:
+    // 131049 = Per-user marketing frequency cap (Meta requires waiting >= 24h)
+    // 131048 = Spam rate limit hit
+    // 131031 = Business Account locked / restricted
+    // 135000 = Generic / Portfolio Pacing drop
+    // 131026 = Undeliverable recipient
+    // 131008/131009/132000/132001/132007/132012 = Template/parameter mismatch
+    // 190 = OAuth access token expired/invalid
+    const nonRetryableMetaCodes = new Set([
+      190,
+      131008,
+      131009,
+      131026,
+      131031,
+      131047,
+      131048,
+      131049,
+      132000,
+      132001,
+      132007,
+      132012,
+      135000,
+    ]);
+    const numericCode = code !== undefined ? Number(code) : NaN;
+    const blockedByMetaCode = Number.isFinite(numericCode) && nonRetryableMetaCodes.has(numericCode);
+    const blockedByHttp = status ? permanentHttp.includes(status) : false;
+    const retryable = !blockedByMetaCode && !blockedByHttp;
     super(message, { retryable, status, code });
     this.name = 'ProviderError';
   }

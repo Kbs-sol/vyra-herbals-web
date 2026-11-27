@@ -14,10 +14,13 @@ export const revalidate = 0;
 export const runtime = 'nodejs';
 
 interface ManualSendBody {
-  order_id: number;
-  customer_phone: string;
-  template_name: string;
-  parameters: Record<string, string | number>;
+  order_id?: number | null;
+  customer_phone?: string;
+  phone?: string;
+  template_name?: string;
+  template?: string;
+  parameters?: Record<string, string | number> | Array<string | number>;
+  variables?: Record<string, string | number> | Array<string | number>;
 }
 
 /**
@@ -36,26 +39,32 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: 'Invalid JSON body' }, { status: 400 });
   }
 
-  if (!body.order_id || !body.customer_phone || !body.template_name) {
+  const rawPhone = body.customer_phone ?? body.phone;
+  const templateName = body.template_name ?? body.template;
+  const rawParams = body.parameters ?? body.variables ?? {};
+
+  if (!rawPhone || !templateName) {
     return NextResponse.json(
-      { error: 'order_id, customer_phone, and template_name are required' },
+      { error: 'customer_phone (or phone) and template_name (or template) are required' },
       { status: 400 }
     );
   }
 
-  const phone = tryNormalizePhone(body.customer_phone);
+  const phone = tryNormalizePhone(rawPhone);
   if (!phone) {
     return NextResponse.json({ error: 'customer_phone is not a valid phone number' }, { status: 400 });
   }
 
+  const normalizedOrderId = body.order_id && body.order_id > 0 ? body.order_id : null;
+
   const queued = await messageQueue.enqueue({
-    order_id: body.order_id,
+    order_id: normalizedOrderId,
     customer_phone: phone,
-    message_type: 'MANUAL', // ad-hoc admin sends aren't tied to a domain event; see template_name for actual content
+    message_type: 'MANUAL',
     provider: 'whatsapp',
-    template_name: body.template_name,
-    parameters: body.parameters ?? {},
-    dedupe_key: `MANUAL:${body.order_id}:${body.template_name}:${Date.now()}`,
+    template_name: templateName,
+    parameters: rawParams,
+    dedupe_key: `MANUAL:${normalizedOrderId ?? phone}:${templateName}:${Date.now()}`,
   });
 
   const outcome = await sendQueuedMessage(queued, whatsappClient);
