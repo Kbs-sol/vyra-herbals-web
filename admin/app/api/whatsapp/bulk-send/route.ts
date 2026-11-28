@@ -94,7 +94,7 @@ export async function POST(req: Request) {
 
   const batchId = Date.now();
   const orderId = body.order_id ?? 0;
-  const results: Array<{ name?: string; phone: string; queue_id?: string; outcome: string }> = [];
+  const results: Array<{ name?: string; phone: string; queue_id?: number; outcome: string }> = [];
 
   for (const target of normalizedTargets) {
     const queued = await messageQueue.enqueue({
