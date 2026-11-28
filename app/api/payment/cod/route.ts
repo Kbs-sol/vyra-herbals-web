@@ -7,6 +7,7 @@ import { requireUser } from '@/utils/apiAuth';
 import { enforceRateLimit } from '@/utils/rateLimit';
 import { COD_Charges } from '@/constants';
 import { capiPurchase, extractCapiContext } from '@/utils/metaCapi';
+import { sendGA4ServerPurchase, extractGaIds } from '@/utils/ga4MeasurementProtocol';
 
 
 // Force dynamic — API routes touch Supabase / cookies; static analysis at build time would try
@@ -293,6 +294,33 @@ export async function POST(req: Request) {
       });
     } catch (capiErr) {
       console.warn('[COD] CAPI Purchase send failed:', (capiErr as Error).message);
+    }
+
+    // 7. Google Analytics 4 Measurement Protocol — server-side Purchase for COD
+    try {
+      const gaCtx = extractGaIds(req.headers.get('cookie'));
+      const gaItems = (order?.items || orderItems || []).map((p: any) => ({
+        item_id: String(p.product_id || p.id),
+        item_name: p.title || p.name || 'Vyra product',
+        item_category: p.category,
+        item_brand: 'Vyra Herbals',
+        price: Number(p.price || p.unit_price || 0),
+        quantity: Number(p.quantity || p.qty || 1),
+      }));
+      await sendGA4ServerPurchase({
+        transaction_id: String(order?.txn_id || order?.id),
+        value: Number(order?.total_amount ?? 0),
+        currency: 'INR',
+        tax: Number(order?.tax || 0) || undefined,
+        shipping: Number(order?.shipping_charges || 0) || undefined,
+        coupon: order?.coupon_code || orderData?.couponCode || undefined,
+        items: gaItems,
+        client_id: gaCtx.clientId || orderData?.gaClientId,
+        session_id: gaCtx.sessionId || orderData?.gaSessionId,
+        user_id: userId ? String(userId) : undefined,
+      });
+    } catch (gaErr) {
+      console.warn('[COD] GA4 server purchase send failed:', (gaErr as Error).message);
     }
 
     return NextResponse.json({

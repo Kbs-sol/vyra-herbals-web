@@ -1,6 +1,7 @@
 import { sendBotMessage } from '../botMessenger';
 import { updateSession, type WhatsAppSession } from '../sessionManager';
 import { getSupabaseAdmin } from '@/lib/supabaseAdmin';
+import { sendGA4ServerEvent, getAnonymizedWhatsAppClientId } from '@/utils/ga4MeasurementProtocol';
 
 export async function handleOrderReceived(from: string, orderData: any, session: WhatsAppSession) {
   const items = orderData.product_items || [];
@@ -63,6 +64,15 @@ export async function handleOrderReceived(from: string, orderData: any, session:
   }));
 
   await db.from('order_items').insert(orderItems);
+
+  // Send GA4 cart/order received event from WhatsApp Catalog
+  sendGA4ServerEvent('whatsapp_cart_submitted', getAnonymizedWhatsAppClientId(from), {
+    event_source: 'whatsapp_catalog',
+    value: Number(totalAmount.toFixed(2)),
+    currency: 'INR',
+    items_count: items.length,
+    draft_order_id: String(orderRow.id),
+  }).catch(() => {});
 
   // Update session to ask for address
   await updateSession(from, {

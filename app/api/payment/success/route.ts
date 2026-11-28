@@ -3,6 +3,7 @@ import { createServerSupabase } from '@/utils/supabaseClient';
 import { finalizeOrderFromSession } from '@/utils/orderFinalize';
 import { verifyEasebuzzCallbackHash, verifyEasebuzzTransaction } from '@/utils/easebuzz';
 import { extractCapiContext } from '@/utils/metaCapi';
+import { extractGaIds } from '@/utils/ga4MeasurementProtocol';
 
 
 // Force dynamic — API routes touch Supabase / cookies; static analysis at build time would try
@@ -98,6 +99,7 @@ export async function POST(req: Request) {
         // sends them along as browser POSTs the surl). Pass into finalize so
         // the server-side Purchase event has full attribution context.
         const capiCtx = extractCapiContext(req);
+        const gaCtx = extractGaIds(req.headers.get('cookie'));
         const result = await finalizeOrderFromSession(supabase, txnid, {
             paymentAmount: (data.amount as any) ?? null,
             paymentMethod: 'online',
@@ -107,6 +109,10 @@ export async function POST(req: Request) {
                 fbp: capiCtx.fbp,
                 fbc: capiCtx.fbc,
                 sourceUrl: `${appUrl}/order-placed`,
+            },
+            ga: {
+                clientId: gaCtx.clientId,
+                sessionId: gaCtx.sessionId,
             },
         });
 

@@ -13,6 +13,7 @@ import { handleHumanHandoff } from './handlers/humanHandoff';
 import { handleCancellation } from './handlers/cancellationHandler';
 import { isTestModeCommand, handleTestModeCommand } from './handlers/testModeHandler';
 import { handleMarketingOptOut } from '../marketing/optOutHandler';
+import { sendGA4ServerEvent, getAnonymizedWhatsAppClientId } from '@/utils/ga4MeasurementProtocol';
 
 const HANDOFF_AUTO_EXPIRE_MS = 12 * 60 * 60 * 1000;
 
@@ -102,6 +103,10 @@ async function processSingleMessage(msg: any) {
     // DON'T clear cart context when returning to menu
     await updateSession(from, { state: 'BROWSING', context: { ...session.context } });
     await handleMainMenu(from, { ...session, state: 'BROWSING', context: { ...session.context } });
+    sendGA4ServerEvent('whatsapp_chat_started', getAnonymizedWhatsAppClientId(from), {
+      event_source: 'whatsapp_bot',
+      trigger: replyId || 'keyword',
+    }).catch(() => {});
     return;
   }
 
@@ -131,12 +136,19 @@ async function processSingleMessage(msg: any) {
   }
 
   if (replyId === 'VIEW_CATALOG') {
+    sendGA4ServerEvent('whatsapp_view_catalog', getAnonymizedWhatsAppClientId(from), {
+      event_source: 'whatsapp_bot',
+    }).catch(() => {});
     await handleProductBrowser(from, session, null);
     return;
   }
 
   if (replyId.startsWith('CAT_')) {
     const category = replyId.replace('CAT_', '');
+    sendGA4ServerEvent('whatsapp_select_category', getAnonymizedWhatsAppClientId(from), {
+      event_source: 'whatsapp_bot',
+      item_category: category,
+    }).catch(() => {});
     await handleProductBrowser(from, session, category);
     return;
   }
@@ -144,17 +156,28 @@ async function processSingleMessage(msg: any) {
   if (replyId.startsWith('PRODUCT_')) {
     const productId = parseInt(replyId.replace('PRODUCT_', ''), 10);
     if (!isNaN(productId)) {
+      sendGA4ServerEvent('view_item', getAnonymizedWhatsAppClientId(from), {
+        event_source: 'whatsapp_bot',
+        item_id: String(productId),
+      }).catch(() => {});
       await handleProductViewer(from, productId, session);
       return;
     }
   }
 
   if (replyId === 'ADD_TO_CART') {
+    sendGA4ServerEvent('add_to_cart', getAnonymizedWhatsAppClientId(from), {
+      event_source: 'whatsapp_bot',
+      product_id: session.context?.last_viewed_product_id,
+    }).catch(() => {});
     await handleAddToCart(from, session);
     return;
   }
 
   if (replyId === 'CHECKOUT' || replyId === 'PROCEED_TO_CHECKOUT') {
+    sendGA4ServerEvent('begin_checkout', getAnonymizedWhatsAppClientId(from), {
+      event_source: 'whatsapp_bot',
+    }).catch(() => {});
     await handleCheckout(from, session);
     return;
   }
