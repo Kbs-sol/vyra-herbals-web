@@ -641,6 +641,16 @@ const Checkout = ({
         totalPriceOfCartProducts
       );
       const discountedTotal = Math.max(0, totalPriceOfCartProducts - couponDiscount);
+      // Extract Google Analytics client_id and session_id from document.cookie
+      let gaClientId: string | undefined;
+      let gaSessionId: string | undefined;
+      if (typeof document !== "undefined") {
+        const gaMatch = document.cookie.match(/(?:^|;\s*)_ga=(?:GA\d+\.\d+\.)?([^;]+)/);
+        if (gaMatch && gaMatch[1]) gaClientId = gaMatch[1];
+        const gaSessionMatch = document.cookie.match(/(?:^|;\s*)_ga_[A-Z0-9]+=(?:GS\d+\.\d+\.)?(\d+)/);
+        if (gaSessionMatch && gaSessionMatch[1]) gaSessionId = gaSessionMatch[1];
+      }
+
       const orderData = {
         orderItems: orderedItems,
         totalAmount: discountedTotal + (paymentMethod === "cod" ? COD_Charges : 0),
@@ -655,6 +665,8 @@ const Checkout = ({
         welcomeCouponApplied: false,
         welcomeCouponDiscount: 0,
         couponCode: appliedCoupon?.code || null,
+        gaClientId,
+        gaSessionId,
       };
 
       const sessionRes = await fetch(`${API_PATH}/payment/session`, {

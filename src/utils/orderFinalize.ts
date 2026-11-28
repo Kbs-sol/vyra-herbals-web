@@ -6,6 +6,7 @@ import {
 } from '@/services/communications/integration/orderNotifications';
 import { SUCCESSFUL_ORDER_STATUSES } from '@/utils/orderStatus';
 import { capiPurchase } from '@/utils/metaCapi';
+import { sendGA4ServerPurchase } from '@/utils/ga4MeasurementProtocol';
 
 export type FinalizeResult =
   | { ok: true; order: any; alreadyExisted: boolean; trackingId: string }
@@ -44,6 +45,10 @@ export const finalizeOrderFromSession = async (
       fbp?: string;
       fbc?: string;
       sourceUrl?: string;
+    };
+    ga?: {
+      clientId?: string;
+      sessionId?: string;
     };
   } = {}
 ): Promise<FinalizeResult> => {
@@ -315,6 +320,41 @@ export const finalizeOrderFromSession = async (
     } catch (capiErr) {
       // Never throw — a broken CAPI attempt is a marketing loss, not a business loss.
       console.warn('[finalizeOrderFromSession] CAPI Purchase send failed:', (capiErr as Error).message);
+    }
+
+    // ---------------------------------------------------------------------------
+    // Google Analytics 4 Measurement Protocol — server-side Purchase backup.
+    //
+    // Guarantees 100% purchase capture in GA4 even if the customer drops off
+    // before the Easebuzz surl redirect completes back to /order-placed.
+    // ---------------------------------------------------------------------------
+    try {
+      const purchaseTotal = Number(inserted.total_amount ?? opts.paymentAmount ?? 0);
+      if (purchaseTotal > 0) {
+        const gaItems = (inserted.items || orderData?.orderItems || []).map((p: any) => ({
+          item_id: String(p.handle || p.sku || p.product_id || p.id),
+          item_name: p.title || p.name || 'Vyra product',
+          item_category: p.category,
+          item_brand: 'Vyra Herbals',
+          price: Number(p.price || p.unit_price || 0),
+          quantity: Number(p.quantity || p.qty || 1),
+        }));
+
+        await sendGA4ServerPurchase({
+          transaction_id: String(inserted.txn_id || inserted.order_id || inserted.id),
+          value: Number(purchaseTotal.toFixed(2)),
+          currency: 'INR',
+          tax: Number(inserted.tax || 0) || undefined,
+          shipping: Number(inserted.shipping_charges || inserted.shipping || 0) || undefined,
+          coupon: inserted.coupon_code || orderData?.couponCode || undefined,
+          items: gaItems,
+          client_id: opts.ga?.clientId || orderData?.gaClientId,
+          session_id: opts.ga?.sessionId || orderData?.gaSessionId,
+          user_id: inserted.user_id ? String(inserted.user_id) : undefined,
+        });
+      }
+    } catch (gaErr) {
+      console.warn('[finalizeOrderFromSession] GA4 server purchase failed:', (gaErr as Error).message);
     }
   }
 

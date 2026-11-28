@@ -1,6 +1,7 @@
 import { sendBotMessage } from '../botMessenger';
 import { updateSession, type WhatsAppSession } from '../sessionManager';
 import { getSupabaseAdmin } from '@/lib/supabaseAdmin';
+import { sendGA4ServerEvent, getAnonymizedWhatsAppClientId } from '@/utils/ga4MeasurementProtocol';
 
 async function sendText(to: string, text: string) {
   await sendBotMessage({ messaging_product: 'whatsapp', to, type: 'text', text: { body: text } });
@@ -145,6 +146,13 @@ async function proceedToPaymentStep(from: string, session: WhatsAppSession, alte
     'https://www.vyraherbals.com'
   ).replace(/\/$/, '');
   const paymentLink = `${baseUrl}/checkout/pay?order_id=${draftOrderId}&source=whatsapp`;
+
+  sendGA4ServerEvent('whatsapp_payment_link_sent', getAnonymizedWhatsAppClientId(from), {
+    event_source: 'whatsapp_bot',
+    value: Number(Number(totalAmount).toFixed(2)),
+    currency: 'INR',
+    draft_order_id: String(draftOrderId),
+  }).catch(() => {});
 
   await updateSession(from, {
     state: 'AWAITING_PAYMENT',
