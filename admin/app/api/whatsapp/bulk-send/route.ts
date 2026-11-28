@@ -100,7 +100,7 @@ export async function POST(req: Request) {
     const queued = await messageQueue.enqueue({
       order_id: orderId,
       customer_phone: target.phone,
-      message_type: 'BULK_MARKETING',
+      message_type: 'MANUAL',
       provider: 'whatsapp',
       template_name: body.template_name,
       parameters: target.parameters,
