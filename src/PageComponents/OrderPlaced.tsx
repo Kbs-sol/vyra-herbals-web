@@ -89,6 +89,39 @@ const OrderPlaced = () => {
     return () => clearTimeout(timer);
   }, [copied]);
 
+  // Google Customer Reviews opt-in survey on successful order confirmation
+  useEffect(() => {
+    if (!order || !isSuccessfulOrderStatus(order.status)) return;
+    const addr = formatAddress(order.shipping_data || order.shipping_address);
+    if (!addr.email || addr.email === 'Not provided') return;
+
+    const baseDate = new Date(order.created_at || order.order_date || Date.now());
+    baseDate.setDate(baseDate.getDate() + 5);
+    const estimatedDeliveryDate = baseDate.toISOString().slice(0, 10);
+
+    (window as any).renderOptIn = function () {
+      (window as any).gapi?.load('surveyoptin', function () {
+        (window as any).gapi.surveyoptin.render({
+          merchant_id: 5874471811,
+          order_id: String(order.order_id || order.id),
+          email: addr.email,
+          delivery_country: 'IN',
+          estimated_delivery_date: estimatedDeliveryDate,
+        });
+      });
+    };
+
+    if (!document.querySelector('script[src*="apis.google.com/js/platform.js"]')) {
+      const script = document.createElement('script');
+      script.src = 'https://apis.google.com/js/platform.js?onload=renderOptIn';
+      script.async = true;
+      script.defer = true;
+      document.body.appendChild(script);
+    } else if ((window as any).gapi) {
+      (window as any).renderOptIn();
+    }
+  }, [order]);
+
   useEffect(() => {
     if (!orderId) return;
     let cancelled = false;
