@@ -30,7 +30,30 @@ export function normalizePhone(raw: string): string {
     throw new ValidationError('Phone number is missing or not a string');
   }
 
-  let digits = digitsOnly(raw);
+  let prepared = raw.trim();
+
+  // Strip trailing ".0" / ".00" produced by Excel/CSV numeric exports (e.g. "9876543210.0")
+  if (/^[+]?\d+\.0+$/.test(prepared)) {
+    prepared = prepared.replace(/\.0+$/, '');
+  }
+
+  // Handle scientific notation (e.g. "9.87654321e+09" vs Excel-truncated "9.87654E+09")
+  const sciMatch = prepared.match(/^[+]?(\d+)(?:\.(\d+))?[eE][+]?(\d+)$/);
+  if (sciMatch) {
+    const sigDigits = `${sciMatch[1]}${sciMatch[2] ?? ''}`;
+    if (sigDigits.length < 10) {
+      throw new ValidationError(
+        `Excel truncated "${raw}" to scientific notation — upload the original .xlsx file or format the column as Text/Number`
+      );
+    }
+    const numeric = Number(prepared);
+    if (!Number.isFinite(numeric)) {
+      throw new ValidationError(`Invalid Indian mobile number: "${raw}"`);
+    }
+    prepared = String(Math.round(numeric));
+  }
+
+  let digits = digitsOnly(prepared);
 
   // Strip a single leading trunk-prefix zero: "09876543210" -> "9876543210"
   if (digits.length === 11 && digits.startsWith('0')) {
@@ -42,8 +65,11 @@ export function normalizePhone(raw: string): string {
     digits = digits.slice(2);
   }
 
-  // Defensive: some inputs may carry a duplicated country code like "0091..."
-  if (digits.length === 13 && digits.startsWith('00' + INDIA_COUNTRY_CODE)) {
+  // Handle "0919876543210" (13 digits) or "00919876543210" (14 digits)
+  if (digits.length === 13 && digits.startsWith('0' + INDIA_COUNTRY_CODE)) {
+    digits = digits.slice(3);
+  }
+  if (digits.length === 14 && digits.startsWith('00' + INDIA_COUNTRY_CODE)) {
     digits = digits.slice(4);
   }
 

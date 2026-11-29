@@ -2,7 +2,7 @@ export interface WhatsAppTemplateComponent {
   type: 'body' | 'header' | 'button';
   sub_type?: 'url' | 'quick_reply';
   index?: string;
-  parameters: Array<{ type: 'text'; text: string }>;
+  parameters: Array<{ type: 'text'; text: string; parameter_name?: string }>;
 }
 
 export type WhatsAppSendPayload =

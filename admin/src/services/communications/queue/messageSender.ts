@@ -9,6 +9,8 @@ export type SendOutcome = 'sent' | 'failed_retry' | 'failed_permanent';
 
 function rowToOutboundMessage(row: QueuedMessageRow): OutboundMessage {
   const payloadButtons = row.payload?.button_parameters;
+  const payloadParamNames = row.payload?.body_parameter_names;
+  const payloadLang = row.payload?.template_language;
   return {
     order_id: row.order_id ?? 0,
     customer_phone: row.customer_phone,
@@ -17,6 +19,8 @@ function rowToOutboundMessage(row: QueuedMessageRow): OutboundMessage {
     template_name: row.template_name,
     parameters: row.parameters as Record<string, string | number> | Array<string | number>,
     ...(Array.isArray(payloadButtons) ? { button_parameters: payloadButtons } : {}),
+    ...(Array.isArray(payloadParamNames) ? { body_parameter_names: payloadParamNames as string[] } : {}),
+    ...(typeof payloadLang === 'string' && payloadLang ? { template_language: payloadLang } : {}),
     dedupe_key: row.dedupe_key,
   };
 }

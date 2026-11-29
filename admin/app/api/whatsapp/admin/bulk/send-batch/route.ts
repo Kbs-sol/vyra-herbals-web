@@ -72,6 +72,16 @@ export async function POST(req: NextRequest) {
     const db = getSupabaseAdmin();
 
     if (action === 'init') {
+      if (!whatsappClient.isEnabled()) {
+        return NextResponse.json(
+          {
+            error:
+              'WhatsApp Cloud API is disabled or missing credentials on this server. Check WHATSAPP_ENABLED=true, WHATSAPP_PHONE_NUMBER_ID, and WHATSAPP_ACCESS_TOKEN in Vercel.',
+          },
+          { status: 400 }
+        );
+      }
+
       const campaignName = sanitizeParam(body.campaign_name, `Promo Blast ${new Date().toLocaleDateString('en-IN')}`);
       const templateName = sanitizeParam(body.template_name, '');
       if (!templateName) {
@@ -109,9 +119,28 @@ export async function POST(req: NextRequest) {
     }
 
     if (action === 'send_chunk') {
+      if (!whatsappClient.isEnabled()) {
+        return NextResponse.json(
+          {
+            error:
+              'WhatsApp Cloud API is disabled or missing credentials on this server. Check WHATSAPP_ENABLED=true, WHATSAPP_PHONE_NUMBER_ID, and WHATSAPP_ACCESS_TOKEN in Vercel.',
+          },
+          { status: 400 }
+        );
+      }
+
       const campaignId = Number(body.campaign_id);
       const templateName = sanitizeParam(body.template_name, '');
       const fallbackName = sanitizeParam(body.fallback_name, 'Valued Customer');
+      const includeNameParam = body.include_name_param !== false;
+      const bodyParamNames: string[] | undefined =
+        Array.isArray(body.body_parameter_names) && body.body_parameter_names.length > 0
+          ? body.body_parameter_names.map((n: unknown) => sanitizeParam(n, '')).filter(Boolean)
+          : undefined;
+      const templateLanguage =
+        typeof body.template_language === 'string' && body.template_language.trim()
+          ? body.template_language.trim()
+          : undefined;
       const extraParameters: string[] = Array.isArray(body.extra_parameters)
         ? body.extra_parameters.map((p: unknown) => sanitizeParam(p))
         : [];
@@ -192,8 +221,8 @@ export async function POST(req: NextRequest) {
             { onConflict: 'campaign_id,customer_phone' }
           );
 
-          // Put recipient's name as first template parameter {{1}}, followed by any additional parameters
-          const orderedParameters = [item.name, ...extraParameters];
+          // Put recipient's name as first template parameter {{1}} (unless template has 0 placeholders)
+          const orderedParameters = includeNameParam ? [item.name, ...extraParameters] : extraParameters;
 
           const queued = await messageQueue.enqueue({
             order_id: null,
@@ -202,6 +231,10 @@ export async function POST(req: NextRequest) {
             provider: 'whatsapp',
             template_name: templateName,
             parameters: orderedParameters,
+            ...(bodyParamNames && bodyParamNames.length === orderedParameters.length
+              ? { body_parameter_names: bodyParamNames }
+              : {}),
+            ...(templateLanguage ? { template_language: templateLanguage } : {}),
             dedupe_key: `CAMPAIGN:${campaignId}:${item.phone}`,
           });
 
@@ -209,35 +242,43 @@ export async function POST(req: NextRequest) {
 
           if (outcome === 'sent') {
             consecutiveFailures = 0;
-            await db
-              .from('campaign_recipients')
-              .update({ send_status: 'sent' })
-              .eq('campaign_id', campaignId)
-              .eq('customer_phone', item.phone);
-
-            // Update 14-day frequency cap tracking on users & historical_leads
-            const nowIso = new Date().toISOString();
-            const ten = item.phone.slice(-10);
-            const { data: userMatch } = await db
-              .from('users')
-              .select('id, campaign_count_14d')
-              .or(`phone.eq.${item.phone},phone.eq.${ten}`)
-              .maybeSingle();
-
-            if (userMatch?.id) {
+            try {
               await db
-                .from('users')
-                .update({
-                  last_marketing_sent_at: nowIso,
-                  campaign_count_14d: (userMatch.campaign_count_14d || 0) + 1,
-                })
-                .eq('id', userMatch.id);
-            }
+                .from('campaign_recipients')
+                .update({ send_status: 'sent' })
+                .eq('campaign_id', campaignId)
+                .eq('customer_phone', item.phone);
 
-            await db
-              .from('historical_leads')
-              .update({ last_marketing_sent_at: nowIso })
-              .or(`mobile_number.eq.${item.phone},mobile_number.eq.${ten}`);
+              // Update 14-day frequency cap tracking on users & historical_leads
+              const nowIso = new Date().toISOString();
+              const ten = item.phone.slice(-10);
+              const { data: userMatch } = await db
+                .from('users')
+                .select('id, campaign_count_14d')
+                .or(`phone.eq.${item.phone},phone.eq.${ten}`)
+                .maybeSingle();
+
+              if (userMatch?.id) {
+                await db
+                  .from('users')
+                  .update({
+                    last_marketing_sent_at: nowIso,
+                    campaign_count_14d: (userMatch.campaign_count_14d || 0) + 1,
+                  })
+                  .eq('id', userMatch.id);
+              }
+
+              await db
+                .from('historical_leads')
+                .update({ last_marketing_sent_at: nowIso })
+                .or(`mobile_number.eq.${item.phone},mobile_number.eq.${ten}`);
+            } catch (bookkeepErr: any) {
+              logger.warn('bulk_post_send_bookkeeping_error', {
+                campaign_id: campaignId,
+                phone: item.phone,
+                error: bookkeepErr?.message,
+              });
+            }
 
             results.push({ phone: item.phone, name: item.name, status: 'sent' });
           } else {

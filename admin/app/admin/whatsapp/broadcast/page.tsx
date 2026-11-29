@@ -4,23 +4,26 @@
  * WhatsApp Bulk Promotional Sender — Anti-Ban Compliant Excel & CSV Campaigns.
  *
  * Features:
- *   1. Excel (.xlsx / .xls / .ods) & CSV (.csv / .tsv) upload + paste support,
- *      with automatic Name & Phone column detection and override dropdowns.
- *   2. Live Meta Business Manager template picker (fetches APPROVED templates,
- *      renders exact body text with `{{1}} = Customer Name`, e.g. `Hey Priya, ...`).
- *   3. Pre-flight Meta Anti-Ban Compliance Check (`/api/whatsapp/admin/bulk/check`):
- *      - Normalizes Indian numbers & rejects US (+1) / invalid numbers
+ *   1. Lossless Excel (.xlsx / .xls / .ods) & CSV (.csv / .tsv) upload + paste support,
+ *      with numeric precision preservation (prevents Excel scientific notation truncation)
+ *      and smart data-driven Name & Phone column auto-detection.
+ *   2. Live Meta Business Manager template picker (fetches APPROVED templates, supports
+ *      positional {{1}}, named {{customer_name}}, and 0-parameter templates) + 1-click
+ *      Single Test Message sender to verify template delivery before launching a blast.
+ *   3. Automatic Pre-Flight Meta Anti-Ban Compliance Check (`/api/whatsapp/admin/bulk/check`):
+ *      - Normalizes Indian numbers & rejects US (+1) / invalid numbers with exact reasons
  *      - Automatically excludes all STOP opt-outs (users + historical_leads)
- *      - Enforces frequency cooldown (default 14 days) to avoid #131049 & spam flags
- *      - Reads live WABA Quality Rating & 24h Messaging Limit Tier
+ *      - Enforces configurable frequency cooldown (default 14 days) with 1-click override for testing
+ *      - Reports live WABA Quality Rating, 24h Messaging Tier & Vercel config status
  *   4. Paced chunked execution (`/api/whatsapp/admin/bulk/send-batch`):
  *      - Sends in small 8-recipient chunks (~2.2s jitter per message ≈ 20-25/min)
- *      - Pause / Resume / Stop controls + automatic Circuit Breaker on #131048/#131031/#135000
+ *      - Inline confirmation (no browser window.confirm blockers), Pause / Resume / Stop,
+ *        and automatic Circuit Breaker on #131048/#131031/#135000
  *      - Exportable CSV of unsent/skipped rows for multi-day tier splitting
  *   5. Persistent Campaign History from Postgres (`campaigns` & `campaign_recipients`).
  */
 
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import * as XLSX from 'xlsx';
 import AdminLayoutWrapper from '../../components/AdminLayoutWrapper';
 import ModeBanner from '../_components/ModeBanner';
@@ -35,6 +38,7 @@ interface MetaTemplate {
   status: string;
   language: string;
   category: string;
+  parameter_format?: string;
   components?: MetaTemplateComponent[];
 }
 
@@ -51,6 +55,8 @@ interface RawRow {
 }
 
 interface CheckResult {
+  whatsapp_enabled?: boolean;
+  missing_env?: string[];
   total_uploaded: number;
   eligible: Array<{ phone: string; name: string }>;
   excluded_opt_out: Array<{ phone: string; name: string }>;
@@ -94,25 +100,214 @@ interface CampaignRecipientRow {
   created_at: string;
 }
 
+type AuditFilterTab = 'eligible' | 'cooldown' | 'opt_out' | 'invalid';
+
 const FALLBACK_TEMPLATES = [
+  { name: 'target_customers', label: 'target_customers (Verified Promo — 1 param: Name)' },
   { name: 'welcome_promo_3hr', label: 'welcome_promo_3hr (Promo — 1 param: Name)' },
+  { name: 'feedback_request', label: 'feedback_request (2 params: Name, Order ID)' },
   { name: 'reorder_reminder', label: 'reorder_reminder (Repurchase nudge)' },
-  { name: 'feedback_request', label: 'feedback_request (Feedback)' },
 ];
 
 const CHUNK_SIZE = 8;
 
-function detectColumn(headers: string[], candidates: string[]): string {
-  const lower = headers.map((h) => ({ raw: h, norm: h.toLowerCase().replace(/[^a-z0-9]/g, '') }));
-  for (const cand of candidates) {
-    const exact = lower.find((h) => h.norm === cand);
-    if (exact) return exact.raw;
+const PHONE_HEADER_HINTS = [
+  'phone',
+  'mobile',
+  'mobilenumber',
+  'phonenumber',
+  'whatsapp',
+  'whatsappnumber',
+  'contact',
+  'contactnumber',
+  'contactno',
+  'mob',
+  'mobno',
+  'phno',
+  'ph',
+  'number',
+  'num',
+  'tel',
+  'cell',
+  'wa',
+];
+
+const NAME_HEADER_HINTS = [
+  'name',
+  'fullname',
+  'customername',
+  'firstname',
+  'customer',
+  'buyer',
+  'client',
+  'person',
+  'lead',
+  'recipient',
+];
+
+/**
+ * Converts a raw SheetJS cell value to a clean string without Excel scientific notation.
+ */
+function cellToCleanString(cell: unknown): string {
+  if (cell === null || cell === undefined) return '';
+  if (typeof cell === 'number') {
+    if (!Number.isFinite(cell)) return '';
+    if (Number.isInteger(cell) || Math.abs(cell - Math.round(cell)) < 1e-6) {
+      return Math.round(cell).toFixed(0);
+    }
+    return String(cell);
   }
-  for (const cand of candidates) {
-    const partial = lower.find((h) => h.norm.includes(cand));
-    if (partial) return partial.raw;
+  return String(cell).trim();
+}
+
+/**
+ * Checks whether a cell string looks like a plausible Indian mobile number.
+ */
+function looksLikeIndianPhone(raw: string): boolean {
+  let s = raw.trim();
+  if (!s) return false;
+  if (/^[+]?\d+\.0+$/.test(s)) s = s.replace(/\.0+$/, '');
+  const digits = s.replace(/\D/g, '');
+  if (digits.length === 10 && /^[6-9]/.test(digits)) return true;
+  if (digits.length === 11 && digits.startsWith('0') && /^[6-9]/.test(digits.slice(1))) return true;
+  if (digits.length === 12 && digits.startsWith('91') && /^[6-9]/.test(digits.slice(2))) return true;
+  if (digits.length === 13 && digits.startsWith('091') && /^[6-9]/.test(digits.slice(3))) return true;
+  if (digits.length === 14 && digits.startsWith('0091') && /^[6-9]/.test(digits.slice(4))) return true;
+  return false;
+}
+
+function headerHintScore(header: string, hints: string[]): number {
+  const norm = header.toLowerCase().replace(/[^a-z0-9]/g, '');
+  if (!norm) return 0;
+  for (let i = 0; i < hints.length; i++) {
+    if (norm === hints[i]) return 20 - Math.min(i, 10);
   }
-  return headers[0] || '';
+  for (let i = 0; i < hints.length; i++) {
+    if (hints[i].length >= 3 && norm.includes(hints[i])) return 8;
+  }
+  return 0;
+}
+
+/**
+ * Parses a raw 2D spreadsheet matrix into headers, rows, and smartly detected Name & Phone columns.
+ * Handles title banner rows, headerless sheets, 1-column phone lists, and custom column labels.
+ */
+function parseSpreadsheetMatrix(matrix: unknown[][]): {
+  headers: string[];
+  rows: RawRow[];
+  nameCol: string;
+  phoneCol: string;
+} {
+  const nonEmptyRows = matrix
+    .map((row) => (Array.isArray(row) ? row.map(cellToCleanString) : []))
+    .filter((row) => row.some((c) => c !== ''));
+
+  if (nonEmptyRows.length === 0) {
+    return { headers: [], rows: [], nameCol: '', phoneCol: '' };
+  }
+
+  // Skip leading single-cell title banner rows when the actual table below has multiple columns
+  const inspectWindow = nonEmptyRows.slice(0, 10);
+  const maxNonEmptyInWindow = Math.max(
+    ...inspectWindow.map((r) => r.filter((c) => c !== '').length),
+    1
+  );
+  let headerIdx = 0;
+  if (maxNonEmptyInWindow >= 2) {
+    while (
+      headerIdx < inspectWindow.length - 1 &&
+      nonEmptyRows[headerIdx].filter((c) => c !== '').length < 2
+    ) {
+      headerIdx++;
+    }
+  }
+
+  const colCount = Math.max(
+    ...nonEmptyRows.slice(headerIdx, headerIdx + 50).map((r) => r.length),
+    1
+  );
+
+  const candidateHeaderRow = Array.from(
+    { length: colCount },
+    (_, idx) => nonEmptyRows[headerIdx]?.[idx] ?? ''
+  );
+  const firstRowHasPhone = candidateHeaderRow.some((c) => looksLikeIndianPhone(c));
+
+  let cols: string[];
+  let dataStartIdx: number;
+
+  if (firstRowHasPhone) {
+    cols = Array.from({ length: colCount }, (_, idx) => `Column_${idx + 1}`);
+    dataStartIdx = headerIdx;
+  } else {
+    const used = new Map<string, number>();
+    cols = candidateHeaderRow.map((raw, idx) => {
+      const base = raw || `Column_${idx + 1}`;
+      const count = used.get(base) || 0;
+      used.set(base, count + 1);
+      return count === 0 ? base : `${base} (${count + 1})`;
+    });
+    dataStartIdx = headerIdx + 1;
+  }
+
+  const rows: RawRow[] = [];
+  for (let i = dataStartIdx; i < nonEmptyRows.length; i++) {
+    const r = nonEmptyRows[i];
+    const obj: RawRow = {};
+    let hasAny = false;
+    cols.forEach((col, cIdx) => {
+      const val = r[cIdx] ?? '';
+      if (val) hasAny = true;
+      obj[col] = val;
+    });
+    if (hasAny) rows.push(obj);
+  }
+
+  // Score columns by actual values across the first 40 data rows + header hints
+  const sampleRows = rows.slice(0, 40);
+  let bestPhoneCol = cols[0] || '';
+  let bestPhoneScore = -1;
+
+  for (const col of cols) {
+    let phoneHits = 0;
+    for (const r of sampleRows) {
+      if (looksLikeIndianPhone(r[col] || '')) phoneHits++;
+    }
+    // Strongly prioritize actual phone data over header text guesses
+    const score = phoneHits * 100 + headerHintScore(col, PHONE_HEADER_HINTS);
+    if (score > bestPhoneScore) {
+      bestPhoneScore = score;
+      bestPhoneCol = col;
+    }
+  }
+
+  // Detect name column from non-phone columns (leave blank for single-column phone-only lists)
+  let bestNameCol = '';
+  const nonPhoneCols = cols.filter((c) => c !== bestPhoneCol);
+  if (nonPhoneCols.length > 0) {
+    let bestNameScore = -1;
+    for (const col of nonPhoneCols) {
+      let alphaHits = 0;
+      let emailOrNumHits = 0;
+      for (const r of sampleRows) {
+        const val = (r[col] || '').trim();
+        if (!val) continue;
+        if (val.includes('@') || /^\d+$/.test(val)) {
+          emailOrNumHits++;
+        } else if (/[a-zA-Z]{2,}/.test(val)) {
+          alphaHits++;
+        }
+      }
+      const hint = headerHintScore(col, NAME_HEADER_HINTS);
+      const score = hint * 10 + alphaHits * 3 - emailOrNumHits * 2;
+      if (score > bestNameScore) {
+        bestNameScore = score;
+        bestNameCol = col;
+      }
+    }
+  }
+
+  return { headers: cols, rows, nameCol: bestNameCol, phoneCol: bestPhoneCol };
 }
 
 function formatTierLabel(tier?: string): string {
@@ -126,14 +321,29 @@ function getTemplateBody(tpl?: MetaTemplate): string {
   return bodyComp?.text || '';
 }
 
-function countTemplatePlaceholders(bodyText: string): number {
-  const matches = bodyText.match(/\{\{\d+\}\}/g) || [];
+function extractTemplatePlaceholders(
+  bodyText: string,
+  parameterFormat?: string
+): { count: number; namedParams: string[] } {
+  if (!bodyText) return { count: 0, namedParams: [] };
+  const tokens = Array.from(bodyText.matchAll(/\{\{([a-zA-Z0-9_]+)\}\}/g)).map((m) => m[1]);
+  if (tokens.length === 0) return { count: 0, namedParams: [] };
+
+  const hasNonNumeric = tokens.some((t) => !/^\d+$/.test(t));
+  if (parameterFormat?.toUpperCase() === 'NAMED' || hasNonNumeric) {
+    const uniqueOrdered: string[] = [];
+    for (const t of tokens) {
+      if (!uniqueOrdered.includes(t)) uniqueOrdered.push(t);
+    }
+    return { count: uniqueOrdered.length, namedParams: uniqueOrdered };
+  }
+
   let maxIdx = 0;
-  for (const m of matches) {
-    const n = parseInt(m.replace(/\D/g, ''), 10);
+  for (const t of tokens) {
+    const n = parseInt(t, 10);
     if (n > maxIdx) maxIdx = n;
   }
-  return maxIdx;
+  return { count: maxIdx, namedParams: [] };
 }
 
 function downloadCsv(filename: string, rows: Array<Record<string, string>>) {
@@ -156,8 +366,11 @@ function downloadCsv(filename: string, rows: Array<Record<string, string>>) {
 export default function WhatsAppBulkPage() {
   const [tab, setTab] = useState<'send' | 'history' | 'rules'>('send');
 
-  // Meta WABA state
+  // Meta WABA & server config state
   const [metaTemplates, setMetaTemplates] = useState<MetaTemplate[]>([]);
+  const [metaError, setMetaError] = useState<string | null>(null);
+  const [whatsappEnabled, setWhatsappEnabled] = useState<boolean>(true);
+  const [missingEnv, setMissingEnv] = useState<string[]>([]);
   const [phoneHealth, setPhoneHealth] = useState<PhoneHealth | null>(null);
   const [sentLast24h, setSentLast24h] = useState<number>(0);
   const [loadingMeta, setLoadingMeta] = useState(true);
@@ -166,7 +379,7 @@ export default function WhatsAppBulkPage() {
   const [campaignName, setCampaignName] = useState(
     () => `Promo Blast - ${new Date().toLocaleDateString('en-IN', { day: '2-digit', month: 'short' })}`
   );
-  const [selectedTemplate, setSelectedTemplate] = useState('welcome_promo_3hr');
+  const [selectedTemplate, setSelectedTemplate] = useState('target_customers');
   const [customTemplate, setCustomTemplate] = useState('');
   const [extraParams, setExtraParams] = useState<string[]>([]);
   const [fallbackName, setFallbackName] = useState('Valued Customer');
@@ -184,13 +397,26 @@ export default function WhatsAppBulkPage() {
   const [phoneCol, setPhoneCol] = useState('');
   const [pasteText, setPasteText] = useState('');
 
-  // Pre-flight compliance check result
+  // Pre-flight compliance check state
   const [checking, setChecking] = useState(false);
   const [checkResult, setCheckResult] = useState<CheckResult | null>(null);
   const [checkError, setCheckError] = useState('');
+  const [auditTab, setAuditTab] = useState<AuditFilterTab>('eligible');
+  const checkSeqRef = useRef(0);
+
+  // Inline confirmation & action errors (no browser window.confirm / alert)
+  const [confirmOpen, setConfirmOpen] = useState(false);
+  const [actionError, setActionError] = useState('');
+
+  // Single test message widget state
+  const [testPhone, setTestPhone] = useState('');
+  const [testName, setTestName] = useState('Vijay');
+  const [sendingTest, setSendingTest] = useState(false);
+  const [testResult, setTestResult] = useState<{ ok: boolean; msg: string } | null>(null);
 
   // Sending execution state
   const [isSending, setIsSending] = useState(false);
+  const isSendingRef = useRef(false);
   const [isPaused, setIsPaused] = useState(false);
   const pauseRef = useRef(false);
   const stopRef = useRef(false);
@@ -211,11 +437,20 @@ export default function WhatsAppBulkPage() {
     try {
       const res = await fetch('/api/whatsapp/admin/templates', { credentials: 'include' });
       const data = await res.json().catch(() => ({}));
-      if (Array.isArray(data.meta_templates)) {
+      if (typeof data.whatsapp_enabled === 'boolean') setWhatsappEnabled(data.whatsapp_enabled);
+      if (Array.isArray(data.missing_env)) setMissingEnv(data.missing_env);
+      setMetaError(data.meta_error || null);
+
+      if (Array.isArray(data.meta_templates) && data.meta_templates.length > 0) {
         const approved = data.meta_templates.filter((t: MetaTemplate) => t.status === 'APPROVED');
         setMetaTemplates(approved);
         const promo =
-          approved.find((t: MetaTemplate) => t.category === 'MARKETING' && getTemplateBody(t).includes('{{1}}')) ||
+          approved.find((t: MetaTemplate) => t.name === 'target_customers') ||
+          approved.find(
+            (t: MetaTemplate) =>
+              t.category === 'MARKETING' &&
+              extractTemplatePlaceholders(getTemplateBody(t), t.parameter_format).count >= 1
+          ) ||
           approved.find((t: MetaTemplate) => t.category === 'MARKETING') ||
           approved[0];
         if (promo) setSelectedTemplate(promo.name);
@@ -253,8 +488,13 @@ export default function WhatsAppBulkPage() {
     [metaTemplates, effectiveTemplate]
   );
   const activeBodyText = useMemo(() => getTemplateBody(activeMetaTemplate), [activeMetaTemplate]);
-  const placeholderCount = useMemo(() => countTemplatePlaceholders(activeBodyText), [activeBodyText]);
-  const extraSlotCount = Math.max(0, placeholderCount - 1);
+  const placeholderInfo = useMemo(
+    () => extractTemplatePlaceholders(activeBodyText, activeMetaTemplate?.parameter_format),
+    [activeBodyText, activeMetaTemplate?.parameter_format]
+  );
+  // If live Meta metadata confirms 0 placeholders, omit name param; otherwise default to 1st param = Name
+  const includeNameParam = activeMetaTemplate ? placeholderInfo.count > 0 : true;
+  const extraSlotCount = Math.max(0, placeholderInfo.count - 1);
 
   useEffect(() => {
     setExtraParams((prev) => {
@@ -263,18 +503,20 @@ export default function WhatsAppBulkPage() {
     });
   }, [extraSlotCount]);
 
-  // Parse uploaded Excel (.xlsx/.xls/.ods) or CSV file
+  // Parse uploaded Excel (.xlsx/.xls/.ods) or CSV file with raw: true (lossless phone digits!)
   const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
     setFileName(file.name);
     setCheckResult(null);
     setCheckError('');
+    setActionError('');
+    setConfirmOpen(false);
     setPasteText('');
 
     try {
       const buf = await file.arrayBuffer();
-      const workbook = XLSX.read(buf, { type: 'array', raw: false });
+      const workbook = XLSX.read(buf, { type: 'array' });
       const firstSheet = workbook.SheetNames[0];
       if (!firstSheet) {
         setCheckError('The uploaded file has no sheets.');
@@ -282,45 +524,22 @@ export default function WhatsAppBulkPage() {
       }
 
       const sheet = workbook.Sheets[firstSheet];
-      const matrix = XLSX.utils.sheet_to_json<any[]>(sheet, { header: 1, defval: '', raw: false });
-      const nonEmptyRows = matrix.filter((row) => Array.isArray(row) && row.some((c) => String(c ?? '').trim() !== ''));
+      const matrix = XLSX.utils.sheet_to_json<unknown[]>(sheet, {
+        header: 1,
+        defval: '',
+        raw: true,
+      });
 
-      if (nonEmptyRows.length === 0) {
+      const parsed = parseSpreadsheetMatrix(matrix);
+      if (parsed.rows.length === 0) {
         setCheckError('No data rows found in the uploaded file.');
         return;
       }
 
-      // Build clean header list (if first row looks like a header, use it; otherwise col_1, col_2)
-      const firstRow = nonEmptyRows[0].map((c, idx) => String(c ?? '').trim() || `Column_${idx + 1}`);
-      const firstRowHasPhoneDigits = firstRow.some((c) => /\d{10,}/.test(c.replace(/\D/g, '')));
-
-      let cols: string[];
-      let dataStartIdx: number;
-      if (firstRowHasPhoneDigits) {
-        cols = firstRow.map((_, idx) => `Column_${idx + 1}`);
-        dataStartIdx = 0;
-      } else {
-        cols = firstRow;
-        dataStartIdx = 1;
-      }
-
-      const parsed: RawRow[] = [];
-      for (let i = dataStartIdx; i < nonEmptyRows.length; i++) {
-        const r = nonEmptyRows[i];
-        const obj: RawRow = {};
-        let hasAny = false;
-        cols.forEach((col, cIdx) => {
-          const val = String(r[cIdx] ?? '').trim();
-          if (val) hasAny = true;
-          obj[col] = val;
-        });
-        if (hasAny) parsed.push(obj);
-      }
-
-      setHeaders(cols);
-      setRawRows(parsed);
-      setNameCol(detectColumn(cols, ['name', 'fullname', 'customername', 'firstname', 'customer', 'buyer', 'client']));
-      setPhoneCol(detectColumn(cols, ['phone', 'mobile', 'mobilenumber', 'phonenumber', 'whatsapp', 'contact', 'number', 'tel']));
+      setHeaders(parsed.headers);
+      setRawRows(parsed.rows);
+      setNameCol(parsed.nameCol);
+      setPhoneCol(parsed.phoneCol);
     } catch (err: any) {
       setCheckError(`Could not read file: ${err?.message || 'Unsupported format'}`);
     }
@@ -331,12 +550,16 @@ export default function WhatsAppBulkPage() {
     setPasteText(text);
     setCheckResult(null);
     setCheckError('');
+    setActionError('');
+    setConfirmOpen(false);
     setFileName('');
 
     const lines = text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
     if (!lines.length) {
       setHeaders([]);
       setRawRows([]);
+      setNameCol('');
+      setPhoneCol('');
       return;
     }
 
@@ -344,8 +567,7 @@ export default function WhatsAppBulkPage() {
     for (const line of lines) {
       const parts = line.split(/[,\t|;]+/).map((p) => p.trim().replace(/^["']|["']$/g, ''));
       if (parts.length >= 2) {
-        // Auto-detect which cell holds the digits
-        const firstIsPhone = /\d{8,}/.test(parts[0].replace(/\D/g, '')) && !/\d{8,}/.test(parts[1].replace(/\D/g, ''));
+        const firstIsPhone = looksLikeIndianPhone(parts[0]) && !looksLikeIndianPhone(parts[1]);
         rows.push({
           Name: firstIsPhone ? parts[1] : parts[0],
           Phone: firstIsPhone ? parts[0] : parts[1],
@@ -368,40 +590,77 @@ export default function WhatsAppBulkPage() {
     }));
   }, [rawRows, nameCol, phoneCol]);
 
-  // Step 1: Run Compliance Audit
-  const runComplianceCheck = async () => {
-    if (!mappedRecipients.length) {
-      setCheckError('Upload an Excel/CSV file or paste recipient rows first.');
+  // Compliance Audit (auto-triggered on upload/mapping/cooldown change & runnable manually)
+  const runComplianceCheck = useCallback(
+    async (overrideCooldown?: number) => {
+      if (!mappedRecipients.length) {
+        setCheckResult(null);
+        return;
+      }
+      const seq = ++checkSeqRef.current;
+      const effectiveCooldown = typeof overrideCooldown === 'number' ? overrideCooldown : cooldownDays;
+
+      setChecking(true);
+      setCheckError('');
+      setActionError('');
+      setConfirmOpen(false);
+      setRemainingAfterCap([]);
+
+      try {
+        const res = await fetch('/api/whatsapp/admin/bulk/check', {
+          method: 'POST',
+          credentials: 'include',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            recipients: mappedRecipients,
+            cooldown_days: effectiveCooldown,
+            fallback_name: fallbackName,
+          }),
+        });
+        const data = await res.json();
+        if (seq !== checkSeqRef.current) return; // Ignore stale response
+        if (!res.ok) throw new Error(data?.error || `HTTP ${res.status}`);
+
+        setCheckResult(data);
+        if (typeof data.whatsapp_enabled === 'boolean') setWhatsappEnabled(data.whatsapp_enabled);
+        if (Array.isArray(data.missing_env)) setMissingEnv(data.missing_env);
+        if (data.phone_health) setPhoneHealth(data.phone_health);
+        if (typeof data.sent_last_24h === 'number') setSentLast24h(data.sent_last_24h);
+
+        // Auto-select the most useful inspection tab when eligible is 0 so user sees WHY immediately
+        if (data.eligible?.length > 0) {
+          setAuditTab('eligible');
+        } else if (data.excluded_cooldown?.length > 0) {
+          setAuditTab('cooldown');
+        } else if (data.invalid?.length > 0 || data.excluded_duplicate?.length > 0) {
+          setAuditTab('invalid');
+        } else if (data.excluded_opt_out?.length > 0) {
+          setAuditTab('opt_out');
+        }
+      } catch (err: any) {
+        if (seq !== checkSeqRef.current) return;
+        setCheckError(err?.message || 'Compliance check failed');
+      } finally {
+        if (seq === checkSeqRef.current) setChecking(false);
+      }
+    },
+    [mappedRecipients, cooldownDays, fallbackName]
+  );
+
+  // Automatically run compliance check whenever recipients, column mapping, fallback name, or cooldown changes
+  useEffect(() => {
+    if (isSendingRef.current) return;
+    if (mappedRecipients.length === 0) {
+      setCheckResult(null);
       return;
     }
-    setChecking(true);
-    setCheckError('');
-    setCheckResult(null);
-    setRemainingAfterCap([]);
-
-    try {
-      const res = await fetch('/api/whatsapp/admin/bulk/check', {
-        method: 'POST',
-        credentials: 'include',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          recipients: mappedRecipients,
-          template_name: effectiveTemplate,
-          cooldown_days: cooldownDays,
-          fallback_name: fallbackName,
-        }),
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data?.error || `HTTP ${res.status}`);
-      setCheckResult(data);
-      if (data.phone_health) setPhoneHealth(data.phone_health);
-      if (typeof data.sent_last_24h === 'number') setSentLast24h(data.sent_last_24h);
-    } catch (err: any) {
-      setCheckError(err?.message || 'Compliance check failed');
-    } finally {
-      setChecking(false);
-    }
-  };
+    const timer = setTimeout(() => {
+      if (!isSendingRef.current) {
+        runComplianceCheck();
+      }
+    }, 350);
+    return () => clearTimeout(timer);
+  }, [mappedRecipients, cooldownDays, runComplianceCheck]);
 
   // Sample rendered preview using first eligible recipient
   const samplePreviewText = useMemo(() => {
@@ -410,18 +669,44 @@ export default function WhatsAppBulkPage() {
       mappedRecipients.find((r) => r.name)?.name ||
       fallbackName ||
       'Priya';
+
     if (!activeBodyText) {
       return `Template "${effectiveTemplate}" -> {{1}} = "${sampleName}"${
         extraParams.filter(Boolean).length ? `, extras = [${extraParams.join(', ')}]` : ''
       }`;
     }
-    let rendered = activeBodyText.replace(/\{\{1\}\}/g, sampleName);
+
+    if (!includeNameParam) return activeBodyText;
+
+    let rendered = activeBodyText;
+    if (placeholderInfo.namedParams.length > 0) {
+      const firstToken = placeholderInfo.namedParams[0];
+      rendered = rendered.replace(new RegExp(`\\{\\{${firstToken}\\}\\}`, 'g'), sampleName);
+      extraParams.forEach((val, idx) => {
+        const token = placeholderInfo.namedParams[idx + 1];
+        if (token) {
+          rendered = rendered.replace(new RegExp(`\\{\\{${token}\\}\\}`, 'g'), val || `{{${token}}}`);
+        }
+      });
+      return rendered;
+    }
+
+    rendered = rendered.replace(/\{\{1\}\}/g, sampleName);
     extraParams.forEach((val, idx) => {
       const slot = idx + 2;
       rendered = rendered.replace(new RegExp(`\\{\\{${slot}\\}\\}`, 'g'), val || `{{${slot}}}`);
     });
     return rendered;
-  }, [activeBodyText, checkResult, mappedRecipients, fallbackName, effectiveTemplate, extraParams]);
+  }, [
+    activeBodyText,
+    checkResult,
+    mappedRecipients,
+    fallbackName,
+    effectiveTemplate,
+    extraParams,
+    includeNameParam,
+    placeholderInfo.namedParams,
+  ]);
 
   // Compute recipients to send right now (respecting 24h Safe Quota Cap if enabled)
   const recipientsToSendNow = useMemo(() => {
@@ -430,33 +715,88 @@ export default function WhatsAppBulkPage() {
     return checkResult.eligible.slice(0, checkResult.safe_remaining_24h);
   }, [checkResult, respectDailyCap]);
 
-  // Step 2: Paced Chunked Send Execution
-  const startCampaignSend = async () => {
+  // 1-Click Single Test Message
+  const handleSendTest = async () => {
+    if (!testPhone.trim()) {
+      setTestResult({ ok: false, msg: 'Enter your WhatsApp mobile number first (e.g. 9876543210).' });
+      return;
+    }
+    setSendingTest(true);
+    setTestResult(null);
+    try {
+      const params = includeNameParam
+        ? [testName.trim() || fallbackName || 'Valued Customer', ...extraParams]
+        : extraParams;
+
+      const res = await fetch('/api/whatsapp/send', {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          phone: testPhone.trim(),
+          template_name: effectiveTemplate,
+          parameters: params,
+          ...(placeholderInfo.namedParams.length === params.length && placeholderInfo.namedParams.length > 0
+            ? { body_parameter_names: placeholderInfo.namedParams }
+            : {}),
+          ...(activeMetaTemplate?.language ? { template_language: activeMetaTemplate.language } : {}),
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.outcome === 'sent') {
+        setTestResult({
+          ok: true,
+          msg: `Sent "${effectiveTemplate}" to +${data.phone || testPhone.trim()} (Queue #${data.queue_id}). Check WhatsApp!`,
+        });
+      } else {
+        setTestResult({
+          ok: false,
+          msg: data?.error || `Failed (${data?.outcome || `HTTP ${res.status}`})`,
+        });
+      }
+    } catch (err: any) {
+      setTestResult({ ok: false, msg: err?.message || 'Network error sending test message' });
+    } finally {
+      setSendingTest(false);
+    }
+  };
+
+  // Validate before opening inline confirmation
+  const handleRequestSend = () => {
+    setActionError('');
+    if (!whatsappEnabled) {
+      setActionError(
+        `WhatsApp is disabled on this server. Missing Vercel env vars: ${missingEnv.join(', ') || 'WHATSAPP_ENABLED / WHATSAPP_ACCESS_TOKEN / WHATSAPP_PHONE_NUMBER_ID'}.`
+      );
+      return;
+    }
+    if (!checkResult || recipientsToSendNow.length === 0) {
+      setActionError('No eligible recipients to send right now. Check the Compliance Audit details on the right.');
+      return;
+    }
+    if (phoneHealth?.quality_rating === 'RED') {
+      setActionError(
+        'Your WhatsApp Business quality rating is RED. Meta restricts accounts that send bulk promotions during RED quality. Pause marketing until rating returns to GREEN/YELLOW.'
+      );
+      return;
+    }
+    if (activeMetaTemplate && activeMetaTemplate.status !== 'APPROVED') {
+      setActionError(`Template "${effectiveTemplate}" is ${activeMetaTemplate.status}. Only APPROVED templates can be sent.`);
+      return;
+    }
+    setConfirmOpen(true);
+  };
+
+  // Execute Paced Chunked Send
+  const executeCampaignSend = async () => {
     if (!checkResult || recipientsToSendNow.length === 0) return;
 
-    if (phoneHealth?.quality_rating === 'RED') {
-      alert('Your WhatsApp Business quality rating is RED. Meta restricts accounts that send bulk promotions during RED quality. Pause marketing until rating returns to GREEN/YELLOW.');
-      return;
-    }
-
-    if (activeMetaTemplate && activeMetaTemplate.status !== 'APPROVED') {
-      alert(`Template "${effectiveTemplate}" is ${activeMetaTemplate.status}. Only APPROVED templates can be sent.`);
-      return;
-    }
-
     const skippedDueToCap = checkResult.eligible.slice(recipientsToSendNow.length);
-    const estMinutes = Math.max(1, Math.ceil((recipientsToSendNow.length * (delayMs + 400)) / 60000));
-    const confirmed = window.confirm(
-      `Ready to send "${effectiveTemplate}" to ${recipientsToSendNow.length} verified recipients.\n\n` +
-      `• Excluded Opt-Outs: ${checkResult.excluded_opt_out.length}\n` +
-      `• Excluded Cooldown (${cooldownDays}d): ${checkResult.excluded_cooldown.length}\n` +
-      (skippedDueToCap.length > 0 ? `• Deferred to stay under 24h safe cap: ${skippedDueToCap.length}\n` : '') +
-      `• Estimated paced time: ~${estMinutes} min\n\nProceed?`
-    );
-    if (!confirmed) return;
-
+    setConfirmOpen(false);
+    setActionError('');
     setRemainingAfterCap(skippedDueToCap);
     setIsSending(true);
+    isSendingRef.current = true;
     setIsPaused(false);
     pauseRef.current = false;
     stopRef.current = false;
@@ -478,7 +818,7 @@ export default function WhatsAppBulkPage() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           action: 'init',
-          campaign_name: campaignName.trim() || `Promo Blast`,
+          campaign_name: campaignName.trim() || 'Promo Blast',
           template_name: effectiveTemplate,
           audience_count: checkResult.total_uploaded,
           opt_out_excluded: checkResult.excluded_opt_out.length,
@@ -493,7 +833,6 @@ export default function WhatsAppBulkPage() {
       campaignId = initData.campaign_id;
 
       for (let i = 0; i < recipientsToSendNow.length; i += CHUNK_SIZE) {
-        // Respect Pause state
         while (pauseRef.current && !stopRef.current) {
           // eslint-disable-next-line no-await-in-loop
           await new Promise((r) => setTimeout(r, 400));
@@ -514,6 +853,11 @@ export default function WhatsAppBulkPage() {
             campaign_id: campaignId,
             template_name: effectiveTemplate,
             fallback_name: fallbackName,
+            include_name_param: includeNameParam,
+            ...(placeholderInfo.namedParams.length > 0
+              ? { body_parameter_names: placeholderInfo.namedParams }
+              : {}),
+            ...(activeMetaTemplate?.language ? { template_language: activeMetaTemplate.language } : {}),
             extra_parameters: extraParams,
             delay_ms: delayMs,
             recipients: chunk,
@@ -565,7 +909,6 @@ export default function WhatsAppBulkPage() {
         });
       }
 
-      // Preserve any unsent recipients (if stopped/halted mid-way OR split by daily cap)
       const processedPhones = new Set(recipientsToSendNow.slice(0, processedCount).map((r) => r.phone));
       const unsent = checkResult.eligible.filter((r) => !processedPhones.has(r.phone));
       setRemainingAfterCap(unsent);
@@ -575,6 +918,7 @@ export default function WhatsAppBulkPage() {
       setHaltBanner(err?.message || 'Unexpected error during campaign send.');
     } finally {
       setIsSending(false);
+      isSendingRef.current = false;
       setIsPaused(false);
     }
   };
@@ -605,12 +949,25 @@ export default function WhatsAppBulkPage() {
           ? { bg: '#fee2e2', text: '#991b1b' }
           : { bg: '#f1f5f9', text: '#334155' };
 
+  const estMinutes = Math.max(1, Math.ceil((recipientsToSendNow.length * (delayMs + 400)) / 60000));
+  const deferredByCapCount = checkResult
+    ? Math.max(0, checkResult.eligible.length - recipientsToSendNow.length)
+    : 0;
+
   return (
     <AdminLayoutWrapper pageTitle="WhatsApp Bulk">
       <div className="wrap">
         <div style={{ marginBottom: 14 }}>
           <ModeBanner mode="bulk" />
         </div>
+
+        {!whatsappEnabled && (
+          <div className="alert-err" style={{ marginBottom: 14 }}>
+            <b>WhatsApp Sending Is Disabled on Server:</b> Set{' '}
+            <code>{missingEnv.join(', ') || 'WHATSAPP_ENABLED=true, WHATSAPP_PHONE_NUMBER_ID, WHATSAPP_ACCESS_TOKEN'}</code>{' '}
+            in Vercel Environment Variables for the Admin project and redeploy.
+          </div>
+        )}
 
         {/* Live WABA Anti-Ban Health Bar */}
         <div className="health-bar">
@@ -679,6 +1036,18 @@ export default function WhatsAppBulkPage() {
                   {fileName && (
                     <p className="hint">
                       Loaded <b>{fileName}</b> — <b>{rawRows.length}</b> row(s) found.
+                      {phoneCol && (
+                        <>
+                          {' '}Auto-mapped Phone: <code>{phoneCol}</code>
+                          {nameCol ? (
+                            <>
+                              , Name: <code>{nameCol}</code>
+                            </>
+                          ) : (
+                            ' (using fallback name)'
+                          )}
+                        </>
+                      )}
                     </p>
                   )}
                 </div>
@@ -690,7 +1059,10 @@ export default function WhatsAppBulkPage() {
                       <select
                         className="input"
                         value={nameCol}
-                        onChange={(e) => { setNameCol(e.target.value); setCheckResult(null); }}
+                        onChange={(e) => {
+                          setNameCol(e.target.value);
+                          setConfirmOpen(false);
+                        }}
                         disabled={isSending}
                       >
                         <option value="">-- Use fallback name only --</option>
@@ -704,7 +1076,10 @@ export default function WhatsAppBulkPage() {
                       <select
                         className="input"
                         value={phoneCol}
-                        onChange={(e) => { setPhoneCol(e.target.value); setCheckResult(null); }}
+                        onChange={(e) => {
+                          setPhoneCol(e.target.value);
+                          setConfirmOpen(false);
+                        }}
                         disabled={isSending}
                       >
                         {headers.map((h) => (
@@ -752,7 +1127,9 @@ export default function WhatsAppBulkPage() {
                 </div>
 
                 <div className="field">
-                  <label className="lbl">Meta Approved Template ({metaTemplates.length} synced from Meta)</label>
+                  <label className="lbl">
+                    Meta Approved Template ({metaTemplates.length > 0 ? `${metaTemplates.length} synced from Meta` : 'built-in list'})
+                  </label>
                   <select
                     className="input"
                     value={selectedTemplate}
@@ -773,26 +1150,38 @@ export default function WhatsAppBulkPage() {
                   </select>
                   <input
                     className="input input-sub"
-                    placeholder="Or override with exact approved template name…"
+                    placeholder="Or type any exact approved Meta template name…"
                     value={customTemplate}
                     onChange={(e) => setCustomTemplate(e.target.value)}
                     disabled={isSending}
                   />
+                  {metaError && (
+                    <p className="hint" style={{ color: '#92400e' }}>
+                      Note: {metaError}
+                    </p>
+                  )}
                   <p className="hint">
-                    <code>{'{{1}}'}</code> is automatically filled per recipient from your Excel/CSV <b>Name</b> column.
-                    Meta requires promotional messages to include an opt-out notice (e.g. &ldquo;Reply STOP to opt out&rdquo;).
+                    {includeNameParam ? (
+                      <>
+                        <code>{placeholderInfo.namedParams[0] ? `{{${placeholderInfo.namedParams[0]}}}` : '{{1}}'}</code> is automatically filled per recipient from your Excel/CSV <b>Name</b> column.
+                      </>
+                    ) : (
+                      <>This template has 0 body variables — no body parameters will be attached.</>
+                    )}
                   </p>
                 </div>
 
                 {extraSlotCount > 0 && (
                   <div className="field">
-                    <label className="lbl">Additional Template Variables ({'{{2}}'}..{`{{${placeholderCount}}}`})</label>
+                    <label className="lbl">
+                      Additional Template Variables ({'{{2}}'}..{`{{${placeholderInfo.count}}}`})
+                    </label>
                     {extraParams.map((val, idx) => (
                       <input
                         key={idx}
                         className="input"
                         style={{ marginBottom: 6 }}
-                        placeholder={`Value for {{${idx + 2}}}`}
+                        placeholder={`Value for {{${placeholderInfo.namedParams[idx + 1] || idx + 2}}}`}
                         value={val}
                         onChange={(e) => {
                           const next = [...extraParams];
@@ -809,6 +1198,42 @@ export default function WhatsAppBulkPage() {
                   <div className="wa-preview-hdr">WhatsApp Preview (1st recipient)</div>
                   <div className="wa-bubble">{samplePreviewText}</div>
                 </div>
+
+                {/* Quick 1-Number Test Sender */}
+                <div className="test-box">
+                  <div className="test-box-hdr">Quick Test (Verify Delivery to Your Own Phone First)</div>
+                  <div className="test-row">
+                    <input
+                      className="input"
+                      placeholder="Your phone (e.g. 9876543210)"
+                      value={testPhone}
+                      onChange={(e) => setTestPhone(e.target.value)}
+                      disabled={sendingTest || isSending}
+                    />
+                    <input
+                      className="input"
+                      placeholder="Test Name"
+                      value={testName}
+                      onChange={(e) => setTestName(e.target.value)}
+                      disabled={sendingTest || isSending}
+                    />
+                    <button
+                      type="button"
+                      className="btn btn-ghost btn-sm"
+                      onClick={handleSendTest}
+                      disabled={sendingTest || isSending || !testPhone.trim()}
+                      style={{ whiteSpace: 'nowrap' }}
+                    >
+                      {sendingTest ? 'Sending…' : 'Send 1 Test'}
+                    </button>
+                  </div>
+                  {testResult && (
+                    <div className={testResult.ok ? 'alert-ok' : 'alert-err'} style={{ marginTop: 8 }}>
+                      {testResult.ok ? '✅ ' : '❌ '}
+                      {testResult.msg}
+                    </div>
+                  )}
+                </div>
               </div>
 
               <div className="card">
@@ -819,7 +1244,10 @@ export default function WhatsAppBulkPage() {
                     <select
                       className="input"
                       value={cooldownDays}
-                      onChange={(e) => { setCooldownDays(Number(e.target.value)); setCheckResult(null); }}
+                      onChange={(e) => {
+                        setCooldownDays(Number(e.target.value));
+                        setConfirmOpen(false);
+                      }}
                       disabled={isSending}
                     >
                       <option value={14}>14 days cooldown (Recommended)</option>
@@ -856,28 +1284,96 @@ export default function WhatsAppBulkPage() {
                 </label>
 
                 {checkError && <div className="alert-err">{checkError}</div>}
+                {actionError && <div className="alert-err">{actionError}</div>}
+
+                {/* Actionable explanation whenever 0 recipients can send right now */}
+                {checkResult && !checking && recipientsToSendNow.length === 0 && (
+                  <div className="alert-warn">
+                    <b>Cannot send yet (0 eligible right now):</b>{' '}
+                    {checkResult.eligible.length === 0 && checkResult.excluded_cooldown.length > 0 ? (
+                      <>
+                        All valid numbers ({checkResult.excluded_cooldown.length}) already received a manual/promo message in the last{' '}
+                        <b>{cooldownDays} days</b>.
+                        <div style={{ marginTop: 8 }}>
+                          <button
+                            type="button"
+                            className="btn btn-ghost btn-sm"
+                            onClick={() => setCooldownDays(0)}
+                          >
+                            Switch Cooldown to 0 days &amp; Re-check
+                          </button>
+                        </div>
+                      </>
+                    ) : checkResult.eligible.length === 0 && checkResult.invalid.length > 0 ? (
+                      <>
+                        {checkResult.invalid.length} row(s) had invalid phone numbers. Verify your <b>Phone / Mobile Column</b>{' '}
+                        dropdown above or inspect the <b>Invalid / Dup</b> tab on the right.
+                      </>
+                    ) : checkResult.eligible.length > 0 && checkResult.safe_remaining_24h === 0 && respectDailyCap ? (
+                      <>
+                        Your safe 24h cap ({checkResult.safe_daily_cap} msgs) is already used ({checkResult.sent_last_24h} sent in last 24h).
+                        Wait until tomorrow or uncheck Auto-cap if your Meta tier has upgraded.
+                      </>
+                    ) : (
+                      <>All uploaded numbers were excluded (opt-out or duplicate). Inspect the tabs on the right.</>
+                    )}
+                  </div>
+                )}
 
                 <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', marginTop: 12 }}>
                   <button
+                    type="button"
                     className="btn btn-ghost"
-                    onClick={runComplianceCheck}
+                    onClick={() => runComplianceCheck()}
                     disabled={checking || isSending || mappedRecipients.length === 0}
                   >
-                    {checking ? 'Checking Opt-Outs & Quotas…' : `Step 1: Run Compliance Check (${mappedRecipients.length} rows)`}
+                    {checking ? 'Checking Opt-Outs & Quotas…' : `Re-run Check (${mappedRecipients.length} rows)`}
                   </button>
 
-                  {checkResult && (
-                    <button
-                      className="btn btn-primary"
-                      onClick={startCampaignSend}
-                      disabled={isSending || recipientsToSendNow.length === 0}
-                    >
-                      {isSending
-                        ? `Sending ${progress.done} / ${progress.total}…`
-                        : `Step 2: Send Paced Campaign (${recipientsToSendNow.length})`}
-                    </button>
-                  )}
+                  <button
+                    type="button"
+                    className="btn btn-primary"
+                    onClick={handleRequestSend}
+                    disabled={checking || isSending || !checkResult || recipientsToSendNow.length === 0}
+                  >
+                    {isSending
+                      ? `Sending ${progress.done} / ${progress.total}…`
+                      : `Send Paced Campaign (${recipientsToSendNow.length})`}
+                  </button>
                 </div>
+
+                {/* Inline Confirmation Panel (replaces window.confirm so popup blockers never swallow clicks) */}
+                {confirmOpen && checkResult && !isSending && (
+                  <div className="confirm-panel">
+                    <div className="confirm-title">Confirm WhatsApp Bulk Campaign</div>
+                    <ul className="confirm-list">
+                      <li>Template: <code>{effectiveTemplate}</code></li>
+                      <li>Recipients to send now: <b>{recipientsToSendNow.length}</b></li>
+                      <li>Excluded Opt-Outs (STOP): <b>{checkResult.excluded_opt_out.length}</b></li>
+                      <li>Excluded Cooldown ({cooldownDays}d): <b>{checkResult.excluded_cooldown.length}</b></li>
+                      {deferredByCapCount > 0 && (
+                        <li>Deferred for tomorrow (24h cap): <b>{deferredByCapCount}</b></li>
+                      )}
+                      <li>Estimated paced duration: <b>~{estMinutes} min</b> (keep this tab open)</li>
+                    </ul>
+                    <div style={{ display: 'flex', gap: 8, marginTop: 10 }}>
+                      <button
+                        type="button"
+                        className="btn btn-primary"
+                        onClick={executeCampaignSend}
+                      >
+                        ✅ Confirm &amp; Start Sending ({recipientsToSendNow.length})
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-ghost"
+                        onClick={() => setConfirmOpen(false)}
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                  </div>
+                )}
               </div>
             </div>
 
@@ -885,36 +1381,57 @@ export default function WhatsAppBulkPage() {
             <div className="col-stack">
               <div className="card">
                 <h3 className="card-title">Compliance Audit &amp; Preview</h3>
-                {!checkResult ? (
+                {checking ? (
+                  <div className="empty-box">
+                    <p><b>Checking {mappedRecipients.length} rows…</b></p>
+                    <p className="hint">Normalizing mobile numbers and verifying opt-outs, cooldowns, and 24h Meta quota.</p>
+                  </div>
+                ) : !checkResult ? (
                   <div className="empty-box">
                     {rawRows.length > 0 ? (
                       <>
                         <p><b>{rawRows.length}</b> rows parsed from {fileName || 'pasted text'}.</p>
-                        <p className="hint">Click <b>Step 1: Run Compliance Check</b> to filter out opt-outs, duplicates, and cooldown numbers before sending.</p>
+                        <p className="hint">Click <b>Re-run Check</b> to audit numbers before sending.</p>
                       </>
                     ) : (
-                      <p className="hint">Upload your Excel/CSV file on the left to preview extracted names and phone numbers.</p>
+                      <p className="hint">Upload your Excel/CSV file or paste numbers on the left to automatically preview &amp; audit recipients.</p>
                     )}
                   </div>
                 ) : (
                   <>
                     <div className="stat-grid">
-                      <div className="stat-box stat-green">
+                      <button
+                        type="button"
+                        className={`stat-box stat-green ${auditTab === 'eligible' ? 'stat-selected' : ''}`}
+                        onClick={() => setAuditTab('eligible')}
+                      >
                         <span className="s-num">{checkResult.eligible.length}</span>
                         <span className="s-lbl">Eligible</span>
-                      </div>
-                      <div className="stat-box stat-red">
-                        <span className="s-num">{checkResult.excluded_opt_out.length}</span>
-                        <span className="s-lbl">Opted Out (STOP)</span>
-                      </div>
-                      <div className="stat-box stat-amber">
+                      </button>
+                      <button
+                        type="button"
+                        className={`stat-box stat-amber ${auditTab === 'cooldown' ? 'stat-selected' : ''}`}
+                        onClick={() => setAuditTab('cooldown')}
+                      >
                         <span className="s-num">{checkResult.excluded_cooldown.length}</span>
                         <span className="s-lbl">Cooldown ({cooldownDays}d)</span>
-                      </div>
-                      <div className="stat-box stat-slate">
+                      </button>
+                      <button
+                        type="button"
+                        className={`stat-box stat-red ${auditTab === 'opt_out' ? 'stat-selected' : ''}`}
+                        onClick={() => setAuditTab('opt_out')}
+                      >
+                        <span className="s-num">{checkResult.excluded_opt_out.length}</span>
+                        <span className="s-lbl">Opted Out</span>
+                      </button>
+                      <button
+                        type="button"
+                        className={`stat-box stat-slate ${auditTab === 'invalid' ? 'stat-selected' : ''}`}
+                        onClick={() => setAuditTab('invalid')}
+                      >
                         <span className="s-num">{checkResult.excluded_duplicate.length + checkResult.invalid.length}</span>
-                        <span className="s-lbl">Dup / Invalid</span>
-                      </div>
+                        <span className="s-lbl">Invalid / Dup</span>
+                      </button>
                     </div>
 
                     {checkResult.eligible.length > checkResult.safe_remaining_24h && (
@@ -926,28 +1443,136 @@ export default function WhatsAppBulkPage() {
                     )}
 
                     <div className="table-scroll">
-                      <table className="mini-table">
-                        <thead>
-                          <tr>
-                            <th>#</th>
-                            <th>Customer Name ({'{{1}}'})</th>
-                            <th>WhatsApp Phone</th>
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {recipientsToSendNow.slice(0, 50).map((r, i) => (
-                            <tr key={r.phone}>
-                              <td>{i + 1}</td>
-                              <td>{r.name}</td>
-                              <td><code>+{r.phone}</code></td>
+                      {auditTab === 'eligible' && (
+                        <>
+                          <table className="mini-table">
+                            <thead>
+                              <tr>
+                                <th>#</th>
+                                <th>Customer Name ({'{{1}}'})</th>
+                                <th>WhatsApp Phone</th>
+                              </tr>
+                            </thead>
+                            <tbody>
+                              {recipientsToSendNow.length === 0 ? (
+                                <tr>
+                                  <td colSpan={3} className="hint" style={{ padding: 14, textAlign: 'center' }}>
+                                    No eligible recipients queued. Click Cooldown or Invalid / Dup above to see why.
+                                  </td>
+                                </tr>
+                              ) : (
+                                recipientsToSendNow.slice(0, 50).map((r, i) => (
+                                  <tr key={r.phone}>
+                                    <td>{i + 1}</td>
+                                    <td>{r.name}</td>
+                                    <td><code>+{r.phone}</code></td>
+                                  </tr>
+                                ))
+                              )}
+                            </tbody>
+                          </table>
+                          {recipientsToSendNow.length > 50 && (
+                            <p className="hint" style={{ padding: '6px 8px' }}>
+                              Showing first 50 of {recipientsToSendNow.length} queued recipients…
+                            </p>
+                          )}
+                        </>
+                      )}
+
+                      {auditTab === 'cooldown' && (
+                        <table className="mini-table">
+                          <thead>
+                            <tr>
+                              <th>Name</th>
+                              <th>Phone</th>
+                              <th>Last Messaged</th>
                             </tr>
-                          ))}
-                        </tbody>
-                      </table>
-                      {recipientsToSendNow.length > 50 && (
-                        <p className="hint" style={{ padding: '6px 8px' }}>
-                          Showing first 50 of {recipientsToSendNow.length} queued recipients…
-                        </p>
+                          </thead>
+                          <tbody>
+                            {checkResult.excluded_cooldown.length === 0 ? (
+                              <tr>
+                                <td colSpan={3} className="hint" style={{ padding: 14, textAlign: 'center' }}>
+                                  No numbers excluded by cooldown.
+                                </td>
+                              </tr>
+                            ) : (
+                              checkResult.excluded_cooldown.slice(0, 100).map((r) => (
+                                <tr key={r.phone}>
+                                  <td>{r.name}</td>
+                                  <td><code>+{r.phone}</code></td>
+                                  <td>{new Date(r.last_sent_at).toLocaleString('en-IN')}</td>
+                                </tr>
+                              ))
+                            )}
+                          </tbody>
+                        </table>
+                      )}
+
+                      {auditTab === 'opt_out' && (
+                        <table className="mini-table">
+                          <thead>
+                            <tr>
+                              <th>Name</th>
+                              <th>Phone</th>
+                              <th>Reason</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {checkResult.excluded_opt_out.length === 0 ? (
+                              <tr>
+                                <td colSpan={3} className="hint" style={{ padding: 14, textAlign: 'center' }}>
+                                  No opted-out numbers found.
+                                </td>
+                              </tr>
+                            ) : (
+                              checkResult.excluded_opt_out.slice(0, 100).map((r) => (
+                                <tr key={r.phone}>
+                                  <td>{r.name}</td>
+                                  <td><code>+{r.phone}</code></td>
+                                  <td>Replied STOP (Opted out)</td>
+                                </tr>
+                              ))
+                            )}
+                          </tbody>
+                        </table>
+                      )}
+
+                      {auditTab === 'invalid' && (
+                        <table className="mini-table">
+                          <thead>
+                            <tr>
+                              <th>Raw Phone</th>
+                              <th>Name</th>
+                              <th>Reason</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {checkResult.invalid.length === 0 && checkResult.excluded_duplicate.length === 0 ? (
+                              <tr>
+                                <td colSpan={3} className="hint" style={{ padding: 14, textAlign: 'center' }}>
+                                  No invalid or duplicate rows.
+                                </td>
+                              </tr>
+                            ) : (
+                              <>
+                                {checkResult.invalid.slice(0, 80).map((r, idx) => (
+                                  <tr key={`inv-${idx}`}>
+                                    <td><code>{r.rawPhone}</code></td>
+                                    <td>{r.name}</td>
+                                    <td style={{ color: '#991b1b' }}>{r.reason}</td>
+                                  </tr>
+                                ))}
+                                {checkResult.excluded_duplicate.slice(0, 40).map((r, idx) => (
+                                  <tr key={`dup-${idx}`}>
+                                    <td><code>+{r.phone}</code></td>
+                                    <td>{r.name}</td>
+                                    <td>Duplicate row in uploaded file</td>
+                                  </tr>
+                                ))}
+                              </>
+                            )}
+                          </tbody>
+                        </table>
                       )}
                     </div>
                   </>
@@ -961,6 +1586,7 @@ export default function WhatsAppBulkPage() {
                     {isSending && (
                       <div style={{ display: 'flex', gap: 6 }}>
                         <button
+                          type="button"
                           className="btn btn-ghost btn-sm"
                           onClick={() => {
                             const next = !isPaused;
@@ -971,8 +1597,12 @@ export default function WhatsAppBulkPage() {
                           {isPaused ? '▶ Resume' : '⏸ Pause'}
                         </button>
                         <button
+                          type="button"
                           className="btn btn-danger btn-sm"
-                          onClick={() => { stopRef.current = true; pauseRef.current = false; }}
+                          onClick={() => {
+                            stopRef.current = true;
+                            pauseRef.current = false;
+                          }}
                         >
                           ⏹ Stop
                         </button>
@@ -998,6 +1628,7 @@ export default function WhatsAppBulkPage() {
                   {!isSending && remainingAfterCap.length > 0 && (
                     <div style={{ margin: '10px 0' }}>
                       <button
+                        type="button"
                         className="btn btn-ghost btn-sm"
                         onClick={() =>
                           downloadCsv(
@@ -1031,7 +1662,7 @@ export default function WhatsAppBulkPage() {
           <div className="card">
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
               <h3 className="card-title" style={{ margin: 0 }}>Persisted Campaigns</h3>
-              <button className="btn btn-ghost btn-sm" onClick={loadCampaignHistory} disabled={loadingHistory}>
+              <button type="button" className="btn btn-ghost btn-sm" onClick={loadCampaignHistory} disabled={loadingHistory}>
                 {loadingHistory ? 'Refreshing…' : '↻ Refresh'}
               </button>
             </div>
@@ -1168,11 +1799,24 @@ export default function WhatsAppBulkPage() {
             box-shadow: 0 1px 2px rgba(0,0,0,0.08);
           }
 
+          .test-box {
+            margin-top: 12px; padding: 12px; background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 10px;
+          }
+          .test-box-hdr { font-size: 11.5px; font-weight: 700; color: #334155; margin-bottom: 8px; }
+          .test-row { display: grid; grid-template-columns: 1.2fr 1fr auto; gap: 8px; align-items: center; }
+
           .check-row {
             display: flex; align-items: flex-start; gap: 8px; font-size: 12.5px; color: #334155;
             background: #f8fafc; padding: 10px 12px; border-radius: 8px; border: 1px solid #e2e8f0; cursor: pointer;
           }
           .check-row input { margin-top: 3px; }
+
+          .confirm-panel {
+            margin-top: 12px; padding: 14px; background: #f0fdf4; border: 1.5px solid #10b981;
+            border-radius: 10px;
+          }
+          .confirm-title { font-size: 13.5px; font-weight: 700; color: #065f46; margin-bottom: 6px; }
+          .confirm-list { margin: 0; padding-left: 18px; font-size: 12.5px; color: #1e293b; line-height: 1.6; }
 
           .btn {
             border: 0; border-radius: 8px; font-size: 13px; font-weight: 600;
@@ -1190,7 +1834,11 @@ export default function WhatsAppBulkPage() {
 
           .alert-err {
             margin-top: 10px; background: #fef2f2; border: 1px solid #fecaca; color: #991b1b;
-            padding: 9px 12px; border-radius: 8px; font-size: 12.5px;
+            padding: 9px 12px; border-radius: 8px; font-size: 12.5px; line-height: 1.45;
+          }
+          .alert-ok {
+            margin-top: 10px; background: #ecfdf5; border: 1px solid #a7f3d0; color: #065f46;
+            padding: 9px 12px; border-radius: 8px; font-size: 12.5px; line-height: 1.45;
           }
           .alert-warn {
             margin: 10px 0; background: #fffbeb; border: 1px solid #fde68a; color: #92400e;
@@ -1199,7 +1847,11 @@ export default function WhatsAppBulkPage() {
 
           .empty-box { padding: 20px; text-align: center; background: #f8fafc; border-radius: 8px; border: 1px dashed #cbd5e1; }
           .stat-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin-bottom: 12px; }
-          .stat-box { border-radius: 8px; padding: 10px 8px; text-align: center; display: flex; flex-direction: column; }
+          .stat-box {
+            border: 2px solid transparent; border-radius: 8px; padding: 10px 8px; text-align: center;
+            display: flex; flex-direction: column; cursor: pointer; transition: border-color 0.15s;
+          }
+          .stat-selected { border-color: #0f172a; }
           .s-num { font-size: 18px; font-weight: 800; }
           .s-lbl { font-size: 11px; font-weight: 600; }
           .stat-green { background: #dcfce7; color: #166534; }
@@ -1207,7 +1859,7 @@ export default function WhatsAppBulkPage() {
           .stat-amber { background: #fef3c7; color: #92400e; }
           .stat-slate { background: #f1f5f9; color: #334155; }
 
-          .table-scroll { max-height: 290px; overflow: auto; border: 1px solid #e2e8f0; border-radius: 8px; }
+          .table-scroll { max-height: 310px; overflow: auto; border: 1px solid #e2e8f0; border-radius: 8px; }
           .mini-table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
           .mini-table th, .mini-table td { padding: 7px 10px; text-align: left; border-bottom: 1px solid #f1f5f9; }
           .mini-table th { background: #f8fafc; position: sticky; top: 0; font-size: 11.5px; color: #475569; }

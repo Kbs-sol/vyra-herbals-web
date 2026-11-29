@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { requireAdmin } from '@/lib/adminAuth';
 import { getTemplate, resolveDeliveryStatusTemplate } from '@/services/communications/config/templates';
+import { whatsappClient } from '@/services/communications/providers/whatsapp/client';
 import type { EventType } from '@/types/communications';
 
 
@@ -19,6 +20,10 @@ const STANDARD_EVENT_TYPES: EventType[] = [
 ];
 
 const DELIVERY_STATUSES = ['Picked up', 'In Transit', 'Out for Delivery', 'Delivered', 'Delivery Failed'];
+
+function cleanEnv(val?: string): string {
+  return (val ?? '').trim().replace(/^["']|["']$/g, '');
+}
 
 /**
  * GET /api/whatsapp/admin/templates
@@ -52,14 +57,46 @@ export async function GET(req: Request) {
   } | null = null;
   let sentLast24h = 0;
 
-  const wabaId = process.env.WHATSAPP_BUSINESS_ACCOUNT_ID;
-  const phoneNumberId = process.env.WHATSAPP_PHONE_NUMBER_ID;
-  const accessToken = process.env.WHATSAPP_ACCESS_TOKEN;
+  let wabaId = cleanEnv(process.env.WHATSAPP_BUSINESS_ACCOUNT_ID);
+  const phoneNumberId = cleanEnv(process.env.WHATSAPP_PHONE_NUMBER_ID);
+  const accessToken = cleanEnv(process.env.WHATSAPP_ACCESS_TOKEN).replace(/^Bearer\s+/i, '');
+  const enabledFlag = cleanEnv(process.env.WHATSAPP_ENABLED).toLowerCase() === 'true';
+
+  const missingEnv: string[] = [];
+  if (!enabledFlag) missingEnv.push('WHATSAPP_ENABLED=true');
+  if (!phoneNumberId) missingEnv.push('WHATSAPP_PHONE_NUMBER_ID');
+  if (!accessToken) missingEnv.push('WHATSAPP_ACCESS_TOKEN');
+
+  // Auto-discover WABA ID from Meta token scopes if WHATSAPP_BUSINESS_ACCOUNT_ID is not configured
+  if (!wabaId && accessToken) {
+    try {
+      const dbgRes = await fetch(
+        `https://graph.facebook.com/v19.0/debug_token?input_token=${encodeURIComponent(accessToken)}`,
+        { headers: { Authorization: `Bearer ${accessToken}` }, cache: 'no-store' }
+      );
+      const dbgJson = await dbgRes.json().catch(() => ({}));
+      const scopes = Array.isArray(dbgJson?.data?.granular_scopes)
+        ? dbgJson.data.granular_scopes
+        : [];
+      const waScope = scopes.find(
+        (s: any) =>
+          (s?.scope === 'whatsapp_business_management' ||
+            s?.scope === 'whatsapp_business_messaging') &&
+          Array.isArray(s?.target_ids) &&
+          s.target_ids.length > 0
+      );
+      if (waScope?.target_ids?.[0]) {
+        wabaId = String(waScope.target_ids[0]);
+      }
+    } catch {
+      // Non-fatal fallback
+    }
+  }
 
   if (wabaId && accessToken) {
     try {
       const res = await fetch(
-        `https://graph.facebook.com/v19.0/${wabaId}/message_templates?fields=name,status,language,category,components&limit=100`,
+        `https://graph.facebook.com/v19.0/${wabaId}/message_templates?fields=name,status,language,category,parameter_format,components&limit=100`,
         { headers: { Authorization: `Bearer ${accessToken}` }, cache: 'no-store' }
       );
       const json = await res.json().catch(() => ({}));
@@ -71,6 +108,9 @@ export async function GET(req: Request) {
     } catch (e: any) {
       metaError = e?.message || 'Meta template fetch failed';
     }
+  } else if (!wabaId && accessToken) {
+    metaError =
+      'WHATSAPP_BUSINESS_ACCOUNT_ID is not set in Vercel env vars — using built-in template list (or type any approved Meta template name below).';
   }
 
   if (phoneNumberId && accessToken) {
@@ -102,6 +142,8 @@ export async function GET(req: Request) {
   }
 
   return NextResponse.json({
+    whatsapp_enabled: whatsappClient.isEnabled(),
+    missing_env: missingEnv,
     templates: [...templates, ...deliveryTemplates],
     meta_templates: metaTemplates,
     meta_error: metaError,

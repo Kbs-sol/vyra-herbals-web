@@ -41,15 +41,25 @@ export function buildTemplatePayload(message: OutboundMessage): WhatsAppSendPayl
   validateOutboundMessage(message);
 
   const orderedValues = resolveOrderedBodyValues(message);
-  const bodyComponent: WhatsAppTemplateComponent = {
-    type: 'body',
-    parameters: orderedValues.map((value) => ({
-      type: 'text',
-      text: String(value ?? '').trim() || '-',
-    })),
-  };
+  const components: WhatsAppTemplateComponent[] = [];
 
-  const components: WhatsAppTemplateComponent[] = [bodyComponent];
+  if (orderedValues.length > 0) {
+    const paramNames =
+      Array.isArray(message.body_parameter_names) &&
+      message.body_parameter_names.length === orderedValues.length
+        ? message.body_parameter_names
+        : null;
+
+    const bodyComponent: WhatsAppTemplateComponent = {
+      type: 'body',
+      parameters: orderedValues.map((value, idx) => ({
+        type: 'text',
+        ...(paramNames?.[idx] ? { parameter_name: paramNames[idx] } : {}),
+        text: String(value ?? '').trim() || '-',
+      })),
+    };
+    components.push(bodyComponent);
+  }
 
   if (Array.isArray(message.button_parameters) && message.button_parameters.length > 0) {
     components.push({
@@ -69,7 +79,9 @@ export function buildTemplatePayload(message: OutboundMessage): WhatsAppSendPayl
     type: 'template',
     template: {
       name: message.template_name,
-      language: { code: process.env.WHATSAPP_TEMPLATE_LANGUAGE ?? DEFAULT_LANGUAGE_CODE },
+      language: {
+        code: message.template_language || process.env.WHATSAPP_TEMPLATE_LANGUAGE || DEFAULT_LANGUAGE_CODE,
+      },
       components,
     },
   };

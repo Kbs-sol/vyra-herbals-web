@@ -108,6 +108,10 @@ export interface OutboundMessage {
   parameters: Record<string, string | number> | Array<string | number>;
   /** Optional dynamic URL button variable(s) for templates such as order_placed. */
   button_parameters?: Array<string | number>;
+  /** Optional Meta NAMED template parameter names (e.g. ["customer_name"]) matching parameters order. */
+  body_parameter_names?: string[];
+  /** Optional explicit Meta template language code (e.g. "en_US", "en", "hi"). */
+  template_language?: string;
   /** Idempotency key — composite of order_id + message_type by default. */
   dedupe_key: string;
   scheduled_for?: Date;
