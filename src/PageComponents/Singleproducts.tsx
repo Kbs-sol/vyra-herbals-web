@@ -628,6 +628,26 @@ const Singleproducts: React.FC<SingleproductsProps> = ({ initialProduct = null }
                     />
                   </div>
 
+                  <div
+                    className="col-md-12 mt-3 p-3 rounded-2 border"
+                    style={{ backgroundColor: "#f6faf7", borderColor: "#cde5d4", fontSize: "13px", lineHeight: 1.5 }}
+                  >
+                    <div className="d-flex flex-wrap gap-2 justify-content-between align-items-center mb-1">
+                      <span className="fw-semibold text-success">✓ Prepaid: FREE Shipping</span>
+                      <span className="text-muted">Delivery in 3–5 Days</span>
+                    </div>
+                    <div className="text-dark mb-2">
+                      • <strong>Partial COD:</strong> ₹100 advance online + ₹50 COD fee
+                    </div>
+                    <div className="d-flex flex-wrap gap-2 text-muted" style={{ fontSize: "12px" }}>
+                      <span>🌿 100% Natural</span>
+                      <span>·</span>
+                      <span>🚫 Paraben &amp; Sulphate Free</span>
+                      <span>·</span>
+                      <span>🛡️ ISO &amp; GMP Certified</span>
+                    </div>
+                  </div>
+
                 </div>
 
                 <div className="speci_out">

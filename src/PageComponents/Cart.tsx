@@ -110,6 +110,20 @@ const Cart = () => {
               <div className="p-4 border rounded-1">
                 <CouponInput />
                 <BillSummary items={cartItems} />
+                <div
+                  className="mb-3 p-2 rounded-2 border"
+                  style={{ backgroundColor: "#f6faf7", borderColor: "#cde5d4", fontSize: "13px", lineHeight: 1.45 }}
+                >
+                  <div className="fw-semibold text-success mb-1">
+                    ✓ Prepaid Orders: FREE Shipping (Save ₹50)
+                  </div>
+                  <div className="text-dark">
+                    • <strong>Partial COD:</strong> ₹100 advance online + ₹50 COD fee
+                  </div>
+                  <div className="text-muted mt-1" style={{ fontSize: "12px" }}>
+                    Estimated Delivery: 3–5 Days · 100% Natural &amp; Secure Checkout
+                  </div>
+                </div>
                 <CheckoutEntry
                   cartItems={cartItems}
                   product={null}
